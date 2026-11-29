@@ -64,6 +64,10 @@ std::optional<std::wstring> clipboard_new_tab_text;
 int clipboard_new_tab_polls = 0;
 bool suppress_next_open_url_new_tab = false;
 
+constexpr UINT_PTR kHomeRestoreTabTimerId = 0x686D5254;  // 'hmRT'
+HWND home_restore_root = nullptr;
+Microsoft::WRL::ComPtr<IUIAutomationElement> home_restore_tab;
+
 enum class KeepTabTrigger {
   kRightClick = 0,
   kMiddleClick,
@@ -844,6 +848,62 @@ bool HandleOpenUrlNewTab(WPARAM wParam) {
   return true;
 }
 
+void CALLBACK HomeRestoreTabTimerProc(HWND hwnd,
+                                      UINT,
+                                      UINT_PTR event_id,
+                                      DWORD) {
+  KillTimer(hwnd, event_id);
+  if (home_restore_root != hwnd) {
+    return;
+  }
+  auto tab = std::move(home_restore_tab);
+  home_restore_root = nullptr;
+  if (tab && GetForegroundWindow() == hwnd) {
+    SelectTab(tab);
+  }
+}
+
+bool HandleHomeNewTab(WPARAM wParam) {
+  const int mode = config.GetHomeNewTabMode();
+  if (mode == 0 || wParam != VK_HOME || !IsKeyPressed(VK_MENU) ||
+      IsKeyPressed(VK_CONTROL) || IsKeyPressed(VK_SHIFT)) {
+    return false;
+  }
+
+  HWND foreground = GetForegroundWindow();
+  HWND root_owner = GetAncestor(foreground, GA_ROOTOWNER);
+  HWND hwnd = root_owner ? root_owner : foreground;
+  if (!hwnd || !FindTabCount(hwnd).has_value()) {
+    return false;
+  }
+
+  if (config.IsNewTabDisable() &&
+      IsOnNewTab(hwnd, config.GetDisableTabNames())) {
+    return false;
+  }
+
+  Microsoft::WRL::ComPtr<IUIAutomationElement> prev_tab;
+  if (mode == 2) {
+    prev_tab = FindSelectedTab(hwnd);
+  }
+
+  ExecuteCommand(IDC_NEW_TAB, hwnd);
+  ExecuteCommand(IDC_HOME, hwnd);
+
+  if (mode == 2 && prev_tab) {
+    if (home_restore_root) {
+      KillTimer(home_restore_root, kHomeRestoreTabTimerId);
+    }
+    home_restore_root = hwnd;
+    home_restore_tab = std::move(prev_tab);
+    if (!SetTimer(hwnd, kHomeRestoreTabTimerId, 50, HomeRestoreTabTimerProc)) {
+      home_restore_root = nullptr;
+      home_restore_tab.Reset();
+    }
+  }
+  return true;
+}
+
 // Keyboard handler for tab and bookmark operations
 bool TabBookmarkKeyboardHandler(WPARAM wParam, LPARAM lParam) {
   // Only handle key down events
@@ -860,6 +920,10 @@ bool TabBookmarkKeyboardHandler(WPARAM wParam, LPARAM lParam) {
   }
 
   if (HandleOpenUrlNewTab(wParam)) {
+    return true;
+  }
+
+  if (HandleHomeNewTab(wParam)) {
     return true;
   }
 

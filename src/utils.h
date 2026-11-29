@@ -23,6 +23,7 @@ consteval uint32_t GetMagicCode() {
 
 // Chrome command IDs
 // https://source.chromium.org/chromium/chromium/src/+/main:chrome/app/chrome_command_ids.h?q=chrome_command_ids.h&ss=chromium%2Fchromium%2Fsrc
+inline constexpr int IDC_HOME = 33003;
 inline constexpr int IDC_NEW_TAB = 34014;
 inline constexpr int IDC_CLOSE_TAB = 34015;
 inline constexpr int IDC_SELECT_NEXT_TAB = 34016;
