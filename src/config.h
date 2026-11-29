@@ -72,6 +72,9 @@ class Config {
   int GetBookmarkNewTabMode() const {
     return bookmark_new_tab_.load(std::memory_order_relaxed);
   }
+  int GetHomeNewTabMode() const {
+    return home_new_tab_.load(std::memory_order_relaxed);
+  }
   bool IsNewTabDisable() const {
     return new_tab_disable_.load(std::memory_order_relaxed);
   }
@@ -181,6 +184,7 @@ class Config {
   std::atomic<int> hover_tab_delay_;
   std::atomic<int> open_url_new_tab_;
   std::atomic<int> bookmark_new_tab_;
+  std::atomic<int> home_new_tab_;
   std::atomic<bool> new_tab_disable_;
   std::atomic<int> super_drag_mode_;
   std::vector<std::wstring> disable_tab_names_;

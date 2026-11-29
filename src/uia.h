@@ -26,6 +26,7 @@ bool SelectTab(const Microsoft::WRL::ComPtr<IUIAutomationElement>& tab);
 [[nodiscard]] bool IsOnTabBar(POINT pt);
 [[nodiscard]] bool IsOnNewTabButton(POINT pt);
 [[nodiscard]] bool IsOnBookmark(POINT pt);
+[[nodiscard]] bool IsOnHomeButton(POINT pt);
 [[nodiscard]] bool IsOmniboxFocused();
 [[nodiscard]] bool SetOmniboxText(const std::wstring& text);
 [[nodiscard]] bool IsOnNewTab(HWND hwnd,

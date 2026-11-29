@@ -42,6 +42,7 @@ struct CachedClassConditions {
   ComPtr<IUIAutomationCondition> tab_view;
   ComPtr<IUIAutomationCondition> tab_close_button;
   ComPtr<IUIAutomationCondition> bookmark_button;
+  ComPtr<IUIAutomationCondition> home_button;
   ComPtr<IUIAutomationCondition> menu_item_view;
   ComPtr<IUIAutomationCondition> tab_strip_control_button;
   ComPtr<IUIAutomationCondition> new_tab_button;
@@ -169,6 +170,8 @@ bool InitializeClassConditions(UiaSession* session) {
                               &conditions.tab_close_button) &&
          CreateClassCondition(session->automation, L"BookmarkButton",
                               &conditions.bookmark_button) &&
+         CreateClassCondition(session->automation, L"HomeButton",
+                              &conditions.home_button) &&
          CreateClassCondition(session->automation, L"MenuItemView",
                               &conditions.menu_item_view);
 }
@@ -1314,6 +1317,47 @@ bool IsOnBookmark(POINT pt) {
   }
 
   return FindBookmarkCoveringPoint(*session, root, pt) != nullptr;
+}
+
+bool IsOnHomeButton(POINT pt) {
+  const UiaSession* session = GetUiaSession();
+  if (!session) {
+    return false;
+  }
+
+  const HWND root = GetChromeRootWindowAt(pt);
+  if (!root) {
+    return false;
+  }
+
+  const auto window_element = GetElementFromWindow(*session, root);
+  if (!window_element) {
+    return false;
+  }
+
+  if (const auto top_container = FindShallowDescendantByClasses(
+          session->control_view_walker.Get(), window_element,
+          {L"TopContainerView"}, /*max_visited=*/256)) {
+    ComPtr<IUIAutomationElement> home_button;
+    if (SUCCEEDED(top_container->FindFirst(
+            TreeScope_Subtree, session->class_conditions.home_button.Get(),
+            home_button.ReleaseAndGetAddressOf())) &&
+        home_button) {
+      return ContainsPoint(home_button, pt);
+    }
+    return false;
+  }
+
+  const HWND point_window = WindowFromPoint(pt);
+  if (point_window && IsChromeWindow(point_window)) {
+    ComPtr<IUIAutomationElement> pointed;
+    if (SUCCEEDED(session->automation->ElementFromPoint(
+            pt, pointed.ReleaseAndGetAddressOf())) &&
+        HasClassName(pointed, {L"HomeButton"})) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool IsOmniboxFocused() {

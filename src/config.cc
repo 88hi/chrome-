@@ -125,6 +125,8 @@ void Config::ReloadTabsConfig() {
                           std::memory_order_relaxed);
   bookmark_new_tab_.store(GetIniInt(L"tabs", L"open_bookmark_new_tab", 0),
                           std::memory_order_relaxed);
+  home_new_tab_.store(GetIniInt(L"tabs", L"open_home_new_tab", 0),
+                      std::memory_order_relaxed);
   new_tab_disable_.store(GetIniInt(L"tabs", L"new_tab_disable", 1) != 0,
                          std::memory_order_relaxed);
   super_drag_mode_.store(GetIniInt(L"tabs", L"super_drag", 2),

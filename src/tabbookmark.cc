@@ -610,6 +610,31 @@ bool HandleBookmark(const MOUSEHOOKSTRUCT* pmouse) {
   return false;
 }
 
+// Open homepage in a new tab.
+bool HandleHomeButton(const MOUSEHOOKSTRUCT* pmouse) {
+  const int mode = config.GetHomeNewTabMode();
+  if (IsKeyPressed(VK_CONTROL) || IsKeyPressed(VK_SHIFT) || mode == 0) {
+    return false;
+  }
+
+  const POINT pt = pmouse->pt;
+  if (!IsOnHomeButton(pt)) {
+    return false;
+  }
+
+  if (!config.IsNewTabDisable() ||
+      !IsOnNewTab(GetForegroundWindow(), config.GetDisableTabNames())) {
+    SetCursorPos(pt.x, pt.y);
+    if (mode == 1) {
+      SendKey({VK_MBUTTON, VK_SHIFT});
+    } else if (mode == 2) {
+      SendKey({VK_MBUTTON});
+    }
+    return true;
+  }
+  return false;
+}
+
 // Mouse handler for tab and bookmark operations
 bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
   PMOUSEHOOKSTRUCT pmouse = reinterpret_cast<PMOUSEHOOKSTRUCT>(lParam);
@@ -673,6 +698,8 @@ bool TabBookmarkMouseHandler(WPARAM wParam, LPARAM lParam) {
       if (HandleDrag(pmouse)) {
         return false;
       } else if (HandleBookmark(pmouse)) {
+        return true;
+      } else if (HandleHomeButton(pmouse)) {
         return true;
       } else if (HandleCloseButton(pmouse)) {
         closing_tab_by_dblclk = true;
