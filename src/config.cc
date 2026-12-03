@@ -17,6 +17,7 @@
 namespace {
 
 std::shared_mutex g_bookmarks_font_mutex;
+std::shared_mutex g_topbar_hotkey_mutex;
 
 uint32_t ParseHexColor(std::wstring_view str, uint32_t fallback) {
   if (!str.empty() && str.front() == L'#') {
@@ -251,6 +252,17 @@ void Config::ReloadTopBarConfig() {
   topbar_min_window_height_.store(
       std::clamp(GetIniInt(L"topbar", L"min_window_height", 240), 100, 2000),
       std::memory_order_relaxed);
+
+  std::wstring toggle_hk = GetIniString(L"topbar", L"toggle_hotkey", L"");
+  {
+    std::unique_lock lock(g_topbar_hotkey_mutex);
+    topbar_toggle_hotkey_ = std::move(toggle_hk);
+  }
+}
+
+std::wstring Config::GetTopBarToggleHotkey() const {
+  std::shared_lock lock(g_topbar_hotkey_mutex);
+  return topbar_toggle_hotkey_;
 }
 
 std::wstring Config::GetBookmarksFontFamily() const {

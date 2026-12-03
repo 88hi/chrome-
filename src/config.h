@@ -142,9 +142,7 @@ class Config {
   bool IsTopBarAutoHide() const {
     return topbar_auto_hide_.load(std::memory_order_relaxed);
   }
-  const std::wstring& GetTopBarToggleHotkey() const {
-    return topbar_toggle_hotkey_;
-  }
+  std::wstring GetTopBarToggleHotkey() const;
   int GetTopBarWindowMode() const {
     return topbar_window_mode_.load(std::memory_order_relaxed);
   }

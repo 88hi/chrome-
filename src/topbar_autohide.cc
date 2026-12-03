@@ -797,9 +797,25 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       }
       break;
     case kMsgMousePing:
-    case kMsgRefresh:
       TickTopBarAutoHide();
       return 0;
+    case kMsgRefresh: {
+      auto& mgr = GetMgr();
+      const std::wstring hk = config.GetTopBarToggleHotkey();
+      if (!hk.empty()) {
+        const UINT parsed = ParseHotkeys(hk, /*no_repeat=*/false);
+        mgr.toggle_mods = LOWORD(parsed);
+        mgr.toggle_vk = HIWORD(parsed);
+      } else {
+        mgr.toggle_mods = 0;
+        mgr.toggle_vk = 0;
+      }
+      for (auto& [root, st] : mgr.states) {
+        st->last_metrics_tick = 0;
+      }
+      TickTopBarAutoHide();
+      return 0;
+    }
   }
   return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 }

@@ -25,6 +25,7 @@
 #include "bookmark_popup.h"
 #include "config.h"
 #include "pakpatch.h"
+#include "topbar_autohide.h"
 #include "utils.h"
 #include "version.h"
 
@@ -341,6 +342,49 @@ std::string BuildConfigJson() {
       " | pak=" + GetBookmarksPakDiagnostic() +
       " | opens=" + std::to_string(GetLiveSyncDispatchCount());
   AppendJsonField(json, "sync_diag", sync_diag, first);
+  json += "},";
+
+  // [topbar]
+  json += "\"topbar\":{";
+  first = true;
+  AppendJsonField(json, "auto_hide",
+                  GetIniInt(L"topbar", L"auto_hide", 1) != 0, first);
+  AppendJsonField(json, "toggle_hotkey",
+                  WideToUtf8(GetIniString(L"topbar", L"toggle_hotkey", L"")),
+                  first);
+  AppendJsonField(json, "window_mode",
+                  GetIniInt(L"topbar", L"window_mode", 0), first);
+  AppendJsonField(json, "floating_mode",
+                  GetIniInt(L"topbar", L"floating_mode", 1), first);
+  AppendJsonField(json, "trigger_height",
+                  GetIniInt(L"topbar", L"trigger_height", 6), first);
+  AppendJsonField(json, "hover_delay",
+                  GetIniInt(L"topbar", L"hover_delay", 60), first);
+  AppendJsonField(json, "collapse_delay",
+                  GetIniInt(L"topbar", L"collapse_delay", 300), first);
+  AppendJsonField(json, "animation_ms",
+                  GetIniInt(L"topbar", L"animation_ms", 120), first);
+  AppendJsonField(json, "hover_keep_margin",
+                  GetIniInt(L"topbar", L"hover_keep_margin", 16), first);
+  AppendJsonField(json, "peek_height",
+                  GetIniInt(L"topbar", L"peek_height", 0), first);
+  AppendJsonField(json, "height_offset",
+                  GetIniInt(L"topbar", L"height_offset", 0), first);
+  AppendJsonField(json, "keep_on_omnibox_focus",
+                  GetIniInt(L"topbar", L"keep_on_omnibox_focus", 1) != 0,
+                  first);
+  AppendJsonField(json, "expand_on_shortcut",
+                  GetIniInt(L"topbar", L"expand_on_shortcut", 1) != 0, first);
+  AppendJsonField(json, "keep_on_popup",
+                  GetIniInt(L"topbar", L"keep_on_popup", 1) != 0, first);
+  AppendJsonField(json, "keep_on_drag",
+                  GetIniInt(L"topbar", L"keep_on_drag", 1) != 0, first);
+  AppendJsonField(json, "pause_in_fullscreen",
+                  GetIniInt(L"topbar", L"pause_in_fullscreen", 1) != 0, first);
+  AppendJsonField(json, "min_window_width",
+                  GetIniInt(L"topbar", L"min_window_width", 320), first);
+  AppendJsonField(json, "min_window_height",
+                  GetIniInt(L"topbar", L"min_window_height", 240), first);
   json += "}}";
   return json;
 }
@@ -574,6 +618,29 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"bookmarks.hover_color", L"bookmarks", L"hover_color"},
     {"bookmarks.show_other_bookmarks", L"bookmarks", L"show_other_bookmarks",
      true, 0, 1},
+    // topbar
+    {"topbar.auto_hide", L"topbar", L"auto_hide", true, 0, 1},
+    {"topbar.toggle_hotkey", L"topbar", L"toggle_hotkey"},
+    {"topbar.window_mode", L"topbar", L"window_mode", true, 0, 2},
+    {"topbar.floating_mode", L"topbar", L"floating_mode", true, 0, 1},
+    {"topbar.trigger_height", L"topbar", L"trigger_height", true, 1, 40},
+    {"topbar.hover_delay", L"topbar", L"hover_delay", true, 0, 1000},
+    {"topbar.collapse_delay", L"topbar", L"collapse_delay", true, 0, 3000},
+    {"topbar.animation_ms", L"topbar", L"animation_ms", true, 0, 1000},
+    {"topbar.hover_keep_margin", L"topbar", L"hover_keep_margin", true, 0, 100},
+    {"topbar.peek_height", L"topbar", L"peek_height", true, 0, 12},
+    {"topbar.height_offset", L"topbar", L"height_offset", true, -40, 40},
+    {"topbar.keep_on_omnibox_focus", L"topbar", L"keep_on_omnibox_focus", true, 0,
+     1},
+    {"topbar.expand_on_shortcut", L"topbar", L"expand_on_shortcut", true, 0, 1},
+    {"topbar.keep_on_popup", L"topbar", L"keep_on_popup", true, 0, 1},
+    {"topbar.keep_on_drag", L"topbar", L"keep_on_drag", true, 0, 1},
+    {"topbar.pause_in_fullscreen", L"topbar", L"pause_in_fullscreen", true, 0,
+     1},
+    {"topbar.min_window_width", L"topbar", L"min_window_width", true, 100,
+     2000},
+    {"topbar.min_window_height", L"topbar", L"min_window_height", true, 100,
+     2000},
 };
 
 bool ApplyFlatConfigJson(std::string_view body) {
@@ -632,7 +699,9 @@ bool ApplyFlatConfigJson(std::string_view body) {
   if (any_written) {
     Config::Instance().ReloadTabsConfig();
     Config::Instance().ReloadBookmarksConfig();
+    Config::Instance().ReloadTopBarConfig();
     RefreshBookmarkButtons();
+    RefreshTopBarAutoHide();
   }
   return any_written;
 }
@@ -658,6 +727,11 @@ button{border:none;border-radius:8px;padding:8px 18px;font-size:14px;font-weight
 @media(prefers-color-scheme:dark){button{color:#202124}}
 button:hover{background:var(--accent-hover)}
 button.secondary{background:transparent;color:var(--accent);border:1px solid var(--border)}
+.hotkey-wrap{display:flex;align-items:center;gap:6px}
+.hotkey-input{width:190px;text-align:center;cursor:pointer}
+.hotkey-input:focus{outline:2px solid var(--accent);border-color:var(--accent)}
+.hk-clear{padding:5px 10px;font-size:12px;border-radius:6px;background:transparent;color:var(--muted);border:1px solid var(--border)}
+.hk-clear:hover{color:var(--text);background:var(--bg)}
 main{max-width:780px;margin:20px auto 48px;padding:0 16px;display:flex;flex-direction:column;gap:16px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:12px;overflow:hidden}
 .card-title{padding:14px 20px;font-size:15px;font-weight:600;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
@@ -744,7 +818,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     </div>
     <div class="row"><div class="label"><span class="t">按钮水平偏移（像素）</span><span class="d">button_offset_x（-4000 ~ 4000，正值向右，也可按住 Alt+左键直接拖动）</span></div><input type="number" id="bookmarks.button_offset_x" min="-4000" max="4000"></div>
     <div class="row"><div class="label"><span class="t">按钮垂直偏移（像素）</span><span class="d">button_offset_y（-2000 ~ 2000，正值向下）</span></div><input type="number" id="bookmarks.button_offset_y" min="-2000" max="2000"></div>
-    <div class="row"><div class="label"><span class="t">触发快捷键 (hotkey)</span><span class="d">可选，例如 Alt+A（留空则仅点击按钮触发）</span></div><input type="text" id="bookmarks.hotkey" placeholder="例如 Alt+A"></div>
+    <div class="row"><div class="label"><span class="t">触发快捷键 (hotkey)</span><span class="d">点击输入框后直接按下组合键录制，如 Alt+A（按 Backspace 清空）</span></div><div class="hotkey-wrap"><input type="text" id="bookmarks.hotkey" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="bookmarks.hotkey">清空</button></div></div>
     <div class="row"><div class="label"><span class="t">按钮尺寸（像素）</span><span class="d">button_size（18 - 48）</span></div><input type="number" id="bookmarks.button_size" min="18" max="48"></div>
     <div class="row"><div class="label"><span class="t">单列宽度（像素）</span><span class="d">column_width（150 - 600，也可直接拖拽弹窗右边缘调整）</span></div><input type="number" id="bookmarks.column_width" min="150" max="600" step="10"></div>
     <div class="row"><div class="label"><span class="t">弹窗最大高度（像素）</span><span class="d">max_height（200 - 2000，超出自动向右换列，可拖拽底边调整）</span></div><input type="number" id="bookmarks.max_height" min="200" max="2000" step="20"></div>
@@ -770,6 +844,34 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
   </section>
 
   <section class="card">
+    <div class="card-title">顶栏自动折叠 [topbar] <span class="sub">保存后立即热生效（支持最大化 / 浮动 / 小化窗口）</span></div>
+    <div class="row"><div class="label"><span class="t">启用顶栏自动折叠 (auto_hide)</span><span class="d">默认隐藏标签栏与地址栏，鼠标靠近顶部时自动展开</span></div><input type="checkbox" id="topbar.auto_hide"></div>
+    <div class="row"><div class="label"><span class="t">开关快捷键 (toggle_hotkey)</span><span class="d">点击输入框后直接按下组合键录制，如 Alt+Shift+T（按 Backspace 清空）</span></div><div class="hotkey-wrap"><input type="text" id="topbar.toggle_hotkey" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="topbar.toggle_hotkey">清空</button></div></div>
+    <div class="row">
+      <div class="label"><span class="t">生效窗口范围 (window_mode)</span><span class="d">控制哪些窗口状态启用自动折叠</span></div>
+      <select id="topbar.window_mode"><option value="0">所有窗口（最大化 + 浮动/小化）</option><option value="1">仅最大化窗口</option><option value="2">仅浮动/小化窗口</option></select>
+    </div>
+    <div class="row">
+      <div class="label"><span class="t">浮动/小化窗口模式 (floating_mode)</span><span class="d">自动模式：贴顶时上移，其余位置原地裁剪</span></div>
+      <select id="topbar.floating_mode"><option value="1">自动（贴顶上移 / 否则原地裁剪）</option><option value="0">始终原地裁剪（保持位置大小不变）</option></select>
+    </div>
+    <div class="row"><div class="label"><span class="t">顶部触发区高度 (trigger_height)</span><span class="d">鼠标距离顶边多少逻辑像素内触发（1 - 40）</span></div><input type="number" id="topbar.trigger_height" min="1" max="40"></div>
+    <div class="row"><div class="label"><span class="t">悬停展开延迟 (hover_delay)</span><span class="d">进入触发区后等待展开的毫秒数（0 - 1000，防误触）</span></div><input type="number" id="topbar.hover_delay" min="0" max="1000" step="20"></div>
+    <div class="row"><div class="label"><span class="t">离开收起延迟 (collapse_delay)</span><span class="d">鼠标离开顶栏后等待收起的毫秒数（0 - 3000）</span></div><input type="number" id="topbar.collapse_delay" min="0" max="3000" step="50"></div>
+    <div class="row"><div class="label"><span class="t">动画时长 (animation_ms)</span><span class="d">展开与收起平滑动画时长（0 为无动画，0 - 1000）</span></div><input type="number" id="topbar.animation_ms" min="0" max="1000" step="20"></div>
+    <div class="row"><div class="label"><span class="t">展开后下方缓冲距离 (hover_keep_margin)</span><span class="d">顶栏下方额外保留的悬停区域（0 - 100 像素）</span></div><input type="number" id="topbar.hover_keep_margin" min="0" max="100"></div>
+    <div class="row"><div class="label"><span class="t">折叠保留露出高度 (peek_height)</span><span class="d">0 为完全隐藏，1 - 12 可在顶部留出细触发条</span></div><input type="number" id="topbar.peek_height" min="0" max="12"></div>
+    <div class="row"><div class="label"><span class="t">顶栏高度微调 (height_offset)</span><span class="d">在自动探测高度基础上增减像素（-40 ~ 40）</span></div><input type="number" id="topbar.height_offset" min="-40" max="40"></div>
+    <div class="row"><div class="label"><span class="t">地址栏获焦时保持展开</span><span class="d">keep_on_omnibox_focus</span></div><input type="checkbox" id="topbar.keep_on_omnibox_focus"></div>
+    <div class="row"><div class="label"><span class="t">快捷键自动展开</span><span class="d">expand_on_shortcut（Ctrl+L / Alt+D / Ctrl+T / Ctrl+K / F6）</span></div><input type="checkbox" id="topbar.expand_on_shortcut"></div>
+    <div class="row"><div class="label"><span class="t">弹窗/菜单打开时保持展开</span><span class="d">keep_on_popup（书签弹窗、扩展弹窗、右键菜单）</span></div><input type="checkbox" id="topbar.keep_on_popup"></div>
+    <div class="row"><div class="label"><span class="t">拖拽标签页时保持展开</span><span class="d">keep_on_drag</span></div><input type="checkbox" id="topbar.keep_on_drag"></div>
+    <div class="row"><div class="label"><span class="t">全屏时暂停自动折叠</span><span class="d">pause_in_fullscreen（F11 或视频全屏时不干扰）</span></div><input type="checkbox" id="topbar.pause_in_fullscreen"></div>
+    <div class="row"><div class="label"><span class="t">最小生效窗口宽度 (min_window_width)</span><span class="d">低于此宽度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_width" min="100" max="2000" step="20"></div>
+    <div class="row"><div class="label"><span class="t">最小生效窗口高度 (min_window_height)</span><span class="d">低于此高度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_height" min="100" max="2000" step="20"></div>
+  </section>
+
+  <section class="card">
     <div class="card-title">常规与启动 [general] <span class="sub">修改后需重启 Chrome 生效</span></div>
     <div class="row col">
       <div class="label"><span class="t">紧凑顶栏 / 界面缩放 (ui_scale)</span><span class="d">压缩标签栏与地址栏高度（自动附加 --top-chrome-touch-ui=disabled 与 --force-device-scale-factor）。留空跟随系统 DPI；若网页变小，可在 Chrome 外观设置里将“页面缩放”调为 110%～125%</span></div>
@@ -782,8 +884,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
         <button type="button" class="preset" data-scale="1.0">1.0（覆盖系统高缩放）</button>
       </div>
     </div>
-    <div class="row"><div class="label"><span class="t">老板键 (boss_key)</span><span class="d">例如 Ctrl+Alt+B</span></div><input type="text" id="general.boss_key"></div>
-    <div class="row"><div class="label"><span class="t">网页翻译快捷键 (translate_key)</span><span class="d">例如 Alt+T</span></div><input type="text" id="general.translate_key"></div>
+    <div class="row"><div class="label"><span class="t">老板键 (boss_key)</span><span class="d">点击输入框后直接按下组合键录制，如 Ctrl+Alt+B</span></div><div class="hotkey-wrap"><input type="text" id="general.boss_key" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="general.boss_key">清空</button></div></div>
+    <div class="row"><div class="label"><span class="t">网页翻译快捷键 (translate_key)</span><span class="d">点击输入框后直接按下组合键录制，如 Alt+T</span></div><div class="hotkey-wrap"><input type="text" id="general.translate_key" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="general.translate_key">清空</button></div></div>
     <div class="row col"><div class="label"><span class="t">附加启动参数 (command_line)</span><span class="d">追加到 Chrome 启动命令行的参数</span></div><input type="text" id="general.command_line"></div>
     <div class="row col"><div class="label"><span class="t">数据目录 (data_dir)</span><span class="d">留空默认 %app%\..\Data，填 none 使用系统默认</span></div><input type="text" id="general.data_dir"></div>
     <div class="row col"><div class="label"><span class="t">缓存目录 (cache_dir)</span><span class="d">留空默认 %app%\..\Cache，填 none 使用系统默认</span></div><input type="text" id="general.cache_dir"></div>
@@ -794,7 +896,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">启用 win32k 兜底 (win32k)</span><span class="d">仅在启动崩溃时开启</span></div><input type="checkbox" id="general.win32k"></div>
   </section>
 
-  <div class="notice">提示：[tabs] 与 [bookmarks] 样式及尺寸设置保存后立即生效；[proxy] 本地代理与 [general] 启动项修改后请完全关闭并重启 Chrome。</div>
+  <div class="notice">提示：[tabs]、[bookmarks] 与 [topbar] 设置保存后立即生效；[proxy] 本地代理与 [general] 启动项修改后请完全关闭并重启 Chrome。</div>
 </main>
 <div id="toast"></div>
 <script>
@@ -817,6 +919,11 @@ const fields = [
   'bookmarks.column_width','bookmarks.max_height','bookmarks.item_height','bookmarks.font_size',
   'bookmarks.font_family','bookmarks.icon_size','bookmarks.corner_radius','bookmarks.theme',
   'bookmarks.bg_color','bookmarks.text_color','bookmarks.hover_color','bookmarks.show_other_bookmarks',
+  'topbar.auto_hide','topbar.toggle_hotkey','topbar.window_mode','topbar.floating_mode',
+  'topbar.trigger_height','topbar.hover_delay','topbar.collapse_delay','topbar.animation_ms',
+  'topbar.hover_keep_margin','topbar.peek_height','topbar.height_offset',
+  'topbar.keep_on_omnibox_focus','topbar.expand_on_shortcut','topbar.keep_on_popup',
+  'topbar.keep_on_drag','topbar.pause_in_fullscreen','topbar.min_window_width','topbar.min_window_height',
   'proxy.enabled','proxy.server','proxy.bypass_list',
   'general.ui_scale','general.boss_key','general.translate_key','general.command_line',
   'general.data_dir','general.cache_dir','general.launch_on_startup',
@@ -901,6 +1008,45 @@ document.querySelectorAll('.preset').forEach(btn => {
       $('bookmarks.font_size').value = '13';
       $('bookmarks.corner_radius').value = '6';
     }
+  });
+});
+const modKeys = new Set(['Control','Alt','Shift','Meta']);
+const keyMap = {
+  ' ':'Space','Escape':'Esc','ArrowUp':'Up','ArrowDown':'Down',
+  'ArrowLeft':'Left','ArrowRight':'Right','PageUp':'PageUp','PageDown':'PageDown',
+  'Insert':'Insert','Delete':'Delete','Home':'Home','End':'End',
+  'Enter':'Enter','Tab':'Tab','Backspace':'Backspace'
+};
+function formatComboKey(e) {
+  if (modKeys.has(e.key)) return null;
+  const parts = [];
+  if (e.ctrlKey) parts.push('Ctrl');
+  if (e.altKey) parts.push('Alt');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.metaKey) parts.push('Win');
+  let main = '';
+  if (e.code && /^Key([A-Z])$/.test(e.code)) main = e.code.slice(3);
+  else if (e.code && /^Digit([0-9])$/.test(e.code)) main = e.code.slice(5);
+  else if (/^F([1-9]|1[0-9]|2[0-4])$/i.test(e.key)) main = e.key.toUpperCase();
+  else if (keyMap[e.key]) main = keyMap[e.key];
+  else if (e.key && e.key.length === 1) main = e.key.toUpperCase();
+  if (!main) return null;
+  if (parts.length === 0 && (main === 'Backspace' || main === 'Delete')) return '';
+  parts.push(main);
+  return parts.join('+');
+}
+document.querySelectorAll('.hotkey-input').forEach(inp => {
+  inp.addEventListener('keydown', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const combo = formatComboKey(e);
+    if (combo !== null) inp.value = combo;
+  });
+});
+document.querySelectorAll('.hk-clear').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const target = $(btn.dataset.clear);
+    if (target) target.value = '';
   });
 });
 loadConfig();
