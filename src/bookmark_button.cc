@@ -20,6 +20,7 @@
 #include "bookmark_popup.h"
 #include "config.h"
 #include "inputhook.h"
+#include "topbar_autohide.h"
 #include "uia.h"
 #include "utils.h"
 
@@ -245,7 +246,8 @@ void UpdateButtonPosition(ButtonEntry* entry) {
       !::IsWindow(entry->chrome_root) ||
       !::IsWindowVisible(entry->chrome_root) ||
       ::IsIconic(entry->chrome_root) ||
-      IsChromeWindowFullscreen(entry->chrome_root)) {
+      IsChromeWindowFullscreen(entry->chrome_root) ||
+      IsTopBarHiddenForWindow(entry->chrome_root)) {
     ::ShowWindow(entry->btn_hwnd, SW_HIDE);
     return;
   }

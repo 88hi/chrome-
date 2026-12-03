@@ -1578,9 +1578,14 @@ std::optional<TopBarMetrics> GetChromeTopBarMetrics(HWND hwnd) {
     return std::nullopt;
   }
 
-  const auto top_container = FindShallowDescendantByClasses(
+  auto top_container = FindShallowDescendantByClasses(
       session->control_view_walker.Get(), window_element,
       {L"TopContainerView"}, /*max_visited=*/256);
+  if (!top_container) {
+    top_container = FindShallowDescendantByClasses(
+        session->control_view_walker.Get(), window_element,
+        {L"ToolbarView"}, /*max_visited=*/256);
+  }
   if (!top_container) {
     return std::nullopt;
   }

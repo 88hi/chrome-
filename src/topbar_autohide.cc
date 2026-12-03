@@ -12,9 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
+#include "bookmark_button.h"
 #include "bookmark_popup.h"
 #include "config.h"
 #include "inputhook.h"
@@ -91,10 +93,16 @@ struct WindowState {
   bool paused_fullscreen = false;
   bool has_applied_shift = false;
   bool has_applied_rgn = false;
+  RECT last_rgn_rc{};
 
   RECT base_win_rc{};
   RECT base_frame_rc{};
   RECT base_work_rc{};
+  RECT applied_win_rc{};
+  int pending_x = 0;
+  int pending_y = 0;
+  int pending_w = 0;
+  int pending_h = 0;
   UINT dpi = kDefaultDpi;
 
   int visible_top_h = 0;
@@ -144,21 +152,52 @@ void ClearWindowRegion(WindowState* st) {
     ::SetWindowRgn(st->hwnd, nullptr, TRUE);
   }
   st->has_applied_rgn = false;
+  st->last_rgn_rc = RECT{};
+}
+
+void ApplyWindowRegion(WindowState* st, int left, int top, int right,
+                       int bottom) {
+  if (right <= left || bottom <= top) {
+    return;
+  }
+  if (st->has_applied_rgn && st->last_rgn_rc.left == left &&
+      st->last_rgn_rc.top == top && st->last_rgn_rc.right == right &&
+      st->last_rgn_rc.bottom == bottom) {
+    return;
+  }
+  HRGN rgn = ::CreateRectRgn(left, top, right, bottom);
+  if (rgn) {
+    if (::SetWindowRgn(st->hwnd, rgn, TRUE) != 0) {
+      st->has_applied_rgn = true;
+      st->last_rgn_rc = RECT{left, top, right, bottom};
+    } else {
+      ::DeleteObject(rgn);
+    }
+  }
+}
+
+void SetChromeWindowPos(WindowState* st, int x, int y, int w, int h) {
+  st->pending_x = x;
+  st->pending_y = y;
+  st->pending_w = w;
+  st->pending_h = h;
+  st->in_our_set_pos = true;
+  ::SetWindowPos(st->hwnd, nullptr, x, y, w, h,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  st->in_our_set_pos = false;
+  ::GetWindowRect(st->hwnd, &st->applied_win_rc);
 }
 
 void RestoreWindowImmediate(WindowState* st) {
   if (!st || !st->hwnd || !::IsWindow(st->hwnd)) {
     return;
   }
+  const bool was_hidden = st->current_hide_px > 0;
   ClearWindowRegion(st);
   if (st->has_applied_shift) {
-    st->in_our_set_pos = true;
     const int w = st->base_win_rc.right - st->base_win_rc.left;
     const int h = st->base_win_rc.bottom - st->base_win_rc.top;
-    ::SetWindowPos(st->hwnd, nullptr, st->base_win_rc.left,
-                   st->base_win_rc.top, w, h,
-                   SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-    st->in_our_set_pos = false;
+    SetChromeWindowPos(st, st->base_win_rc.left, st->base_win_rc.top, w, h);
     st->has_applied_shift = false;
   }
   st->current_hide_px = 0;
@@ -168,6 +207,9 @@ void RestoreWindowImmediate(WindowState* st) {
   st->animating = false;
   st->hover_enter_tick = 0;
   st->leave_tick = 0;
+  if (was_hidden) {
+    RefreshBookmarkButtons();
+  }
 }
 
 LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
@@ -185,9 +227,29 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
       LRESULT res = ::DefSubclassProc(hwnd, msg, wParam, lParam);
       if (st && st->is_shift_mode && st->max_hide_px > 0) {
         auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        const int base_w = st->base_win_rc.right - st->base_win_rc.left;
         const int base_h = st->base_win_rc.bottom - st->base_win_rc.top;
+        mmi->ptMaxTrackSize.x =
+            std::max<LONG>(mmi->ptMaxTrackSize.x, base_w + 64);
         mmi->ptMaxTrackSize.y =
             std::max<LONG>(mmi->ptMaxTrackSize.y, base_h + st->max_hide_px + 64);
+        mmi->ptMaxSize.y =
+            std::max<LONG>(mmi->ptMaxSize.y, base_h + st->max_hide_px + 64);
+      }
+      return res;
+    }
+    case WM_WINDOWPOSCHANGING: {
+      LRESULT res = ::DefSubclassProc(hwnd, msg, wParam, lParam);
+      if (st && st->in_our_set_pos) {
+        auto* wp = reinterpret_cast<WINDOWPOS*>(lParam);
+        if (!(wp->flags & SWP_NOMOVE)) {
+          wp->x = st->pending_x;
+          wp->y = st->pending_y;
+        }
+        if (!(wp->flags & SWP_NOSIZE)) {
+          wp->cx = st->pending_w;
+          wp->cy = st->pending_h;
+        }
       }
       return res;
     }
@@ -262,6 +324,7 @@ bool IsEligibleChromeRoot(HWND hwnd) {
 struct PopupCheckCtx {
   HWND chrome_root;
   DWORD pid;
+  POINT cursor_pt;
   bool found;
 };
 
@@ -275,17 +338,44 @@ BOOL CALLBACK EnumOwnedPopupProc(HWND hwnd, LPARAM lParam) {
   if (pid != ctx->pid) {
     return TRUE;
   }
-  if (::GetWindow(hwnd, GW_OWNER) == ctx->chrome_root) {
-    RECT rc{};
-    if (::GetWindowRect(hwnd, &rc) && !::IsRectEmpty(&rc)) {
-      ctx->found = true;
-      return FALSE;
-    }
+  if (::GetWindow(hwnd, GW_OWNER) != ctx->chrome_root) {
+    return TRUE;
+  }
+
+  const LONG_PTR ex_style = ::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (ex_style & WS_EX_TRANSPARENT) {
+    return TRUE;
+  }
+
+  wchar_t cls[64]{};
+  const int cls_len = ::GetClassNameW(hwnd, cls, 64);
+  const std::wstring_view cls_view(cls, cls_len > 0 ? cls_len : 0);
+  if (cls_view == L"ChromePlusBookmarkButton" ||
+      cls_view == L"ChromePlusBookmarkPopup" ||
+      cls_view == L"tooltips_class32") {
+    return TRUE;
+  }
+
+  RECT rc{};
+  if (!::GetWindowRect(hwnd, &rc) || ::IsRectEmpty(&rc)) {
+    return TRUE;
+  }
+
+  const bool is_menu =
+      (cls_view == L"#32768" || cls_view == L"Chrome_WidgetWin_2");
+  const bool is_active =
+      (::GetForegroundWindow() == hwnd || ::GetActiveWindow() == hwnd);
+  const bool is_activatable = (ex_style & WS_EX_NOACTIVATE) == 0;
+  const bool cursor_inside = ::PtInRect(&rc, ctx->cursor_pt) != FALSE;
+
+  if (is_menu || is_active || is_activatable || cursor_inside) {
+    ctx->found = true;
+    return FALSE;
   }
   return TRUE;
 }
 
-bool HasActivePopupOrMenu(HWND chrome_root) {
+bool HasActivePopupOrMenu(HWND chrome_root, POINT cursor_pt) {
   if (config.IsTopBarKeepOnPopup()) {
     if (IsBookmarkPopupOpen()) {
       return true;
@@ -296,7 +386,7 @@ bool HasActivePopupOrMenu(HWND chrome_root) {
         return true;
       }
     }
-    PopupCheckCtx ctx{chrome_root, ::GetCurrentProcessId(), false};
+    PopupCheckCtx ctx{chrome_root, ::GetCurrentProcessId(), cursor_pt, false};
     ::EnumWindows(EnumOwnedPopupProc, reinterpret_cast<LPARAM>(&ctx));
     if (ctx.found) {
       return true;
@@ -310,11 +400,13 @@ void ApplyHideState(WindowState* st) {
     return;
   }
 
+  const bool was_hidden = st->current_hide_px > 0;
   const int hide_px =
       std::clamp(static_cast<int>(std::lround((1.0 - st->progress) *
                                               st->max_hide_px)),
                  0, st->max_hide_px);
   st->current_hide_px = hide_px;
+  const bool is_hidden = hide_px > 0;
 
   if (st->is_shift_mode) {
     // Shift mode: shift window up by `hide_px` while keeping total height
@@ -329,11 +421,8 @@ void ApplyHideState(WindowState* st) {
       if (cur_win.left != st->base_win_rc.left || cur_win.top != target_y ||
           (cur_win.right - cur_win.left) != base_w ||
           (cur_win.bottom - cur_win.top) != target_h) {
-        st->in_our_set_pos = true;
-        ::SetWindowPos(st->hwnd, nullptr, st->base_win_rc.left, target_y,
-                       base_w, target_h,
-                       SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        st->in_our_set_pos = false;
+        SetChromeWindowPos(st, st->base_win_rc.left, target_y, base_w,
+                           target_h);
         st->has_applied_shift = true;
       }
     }
@@ -352,56 +441,32 @@ void ApplyHideState(WindowState* st) {
                  static_cast<int>(st->base_work_rc.bottom - target_y));
 
     if (hide_px == 0 && st->is_zoomed) {
-      // At full expansion in maximized state, clip only bottom to work_rc.
-      HRGN rgn = ::CreateRectRgn(rgn_left, 0, rgn_right, rgn_bottom);
-      if (rgn) {
-        if (::SetWindowRgn(st->hwnd, rgn, TRUE) != 0) {
-          st->has_applied_rgn = true;
-        } else {
-          ::DeleteObject(rgn);
-        }
-      }
+      ApplyWindowRegion(st, rgn_left, 0, rgn_right, rgn_bottom);
     } else {
-      HRGN rgn = ::CreateRectRgn(rgn_left, rgn_top, rgn_right, rgn_bottom);
-      if (rgn) {
-        if (::SetWindowRgn(st->hwnd, rgn, TRUE) != 0) {
-          st->has_applied_rgn = true;
-        } else {
-          ::DeleteObject(rgn);
-        }
-      }
+      ApplyWindowRegion(st, rgn_left, rgn_top, rgn_right, rgn_bottom);
     }
   } else {
     // Clip mode (floating / small windows): keep window position and size
     // completely unchanged and clip the top bar region in place.
     if (hide_px <= 0) {
       ClearWindowRegion(st);
-      return;
-    }
-
-    RECT win_rc{};
-    RECT frame_rc{};
-    if (!GetFrameRect(st->hwnd, &win_rc, &frame_rc)) {
-      return;
-    }
-
-    const int win_w = win_rc.right - win_rc.left;
-    const int win_h = win_rc.bottom - win_rc.top;
-    const int rgn_top =
-        std::max(0, static_cast<int>(frame_rc.top - win_rc.top) + hide_px);
-
-    if (win_h <= rgn_top) {
-      return;
-    }
-
-    HRGN rgn = ::CreateRectRgn(0, rgn_top, win_w, win_h);
-    if (rgn) {
-      if (::SetWindowRgn(st->hwnd, rgn, TRUE) != 0) {
-        st->has_applied_rgn = true;
-      } else {
-        ::DeleteObject(rgn);
+    } else {
+      RECT win_rc{};
+      RECT frame_rc{};
+      if (GetFrameRect(st->hwnd, &win_rc, &frame_rc)) {
+        const int win_w = win_rc.right - win_rc.left;
+        const int win_h = win_rc.bottom - win_rc.top;
+        const int rgn_top =
+            std::max(0, static_cast<int>(frame_rc.top - win_rc.top) + hide_px);
+        if (win_h > rgn_top) {
+          ApplyWindowRegion(st, 0, rgn_top, win_w, win_h);
+        }
       }
     }
+  }
+
+  if (was_hidden != is_hidden) {
+    RefreshBookmarkButtons();
   }
 }
 
@@ -461,14 +526,23 @@ bool RefreshWindowMetrics(WindowState* st, ULONGLONG now) {
     return false;
   }
 
-  // If the window was zoomed/unzoomed or resized externally while not shifted,
-  // update base geometry.
+  // If the window was zoomed/unzoomed or moved externally (e.g. Aero Snap),
+  // restore first and capture clean base geometry.
+  const bool external_move =
+      st->has_applied_shift &&
+      (std::abs(cur_win.left - st->applied_win_rc.left) > 2 ||
+       std::abs(cur_win.top - st->applied_win_rc.top) > 2 ||
+       std::abs((cur_win.right - cur_win.left) -
+                (st->applied_win_rc.right - st->applied_win_rc.left)) > 2 ||
+       std::abs((cur_win.bottom - cur_win.top) -
+                (st->applied_win_rc.bottom - st->applied_win_rc.top)) > 2);
+
   if (!st->has_applied_shift) {
     st->base_win_rc = cur_win;
     st->base_frame_rc = cur_frame;
     st->base_work_rc = work_rc;
     st->is_zoomed = zoomed;
-  } else if (zoomed != st->is_zoomed) {
+  } else if (zoomed != st->is_zoomed || external_move) {
     RestoreWindowImmediate(st);
     if (!GetFrameRect(st->hwnd, &cur_win, &cur_frame)) {
       return false;
@@ -502,8 +576,11 @@ bool RefreshWindowMetrics(WindowState* st, ULONGLONG now) {
     st->is_shift_mode = want_shift;
   }
 
+  // Only sample UIA TopContainerView height while unshifted/fully expanded so
+  // DWM monitor clamping during shift never corrupts visible_top_h.
   if (st->visible_top_h <= 0 ||
-      now - st->last_metrics_tick >= kMetricsRefreshMs) {
+      (st->progress >= 0.99 && st->current_hide_px == 0 &&
+       now - st->last_metrics_tick >= kMetricsRefreshMs)) {
     st->last_metrics_tick = now;
     if (const auto metrics = GetChromeTopBarMetrics(st->hwnd)) {
       const int adjusted =
@@ -542,7 +619,7 @@ bool IsWindowUnoccludedAt(HWND target_root, POINT pt) {
     return false;
   }
   HWND root = ::GetAncestor(hit, GA_ROOT);
-  return root == target_root;
+  return root == target_root || ::GetWindow(root, GW_OWNER) == target_root;
 }
 
 void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
@@ -574,7 +651,9 @@ void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
     in_expanded_zone =
         IsCursorInRect(pt, left, top - 4, right,
                        top + st->visible_top_h + keep_margin_px) &&
-        (st->progress > 0.1 || in_trigger);
+        (st->progress > 0.1 || in_trigger) &&
+        (pt.y < top + st->current_hide_px ||
+         IsWindowUnoccludedAt(st->hwnd, pt));
   }
 
   const bool lbutton_down = (::GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0;
@@ -596,7 +675,7 @@ void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
       ::GetForegroundWindow() == st->hwnd && IsOmniboxFocused()) {
     lock_expanded = true;
   }
-  if (!lock_expanded && HasActivePopupOrMenu(st->hwnd)) {
+  if (!lock_expanded && HasActivePopupOrMenu(st->hwnd, pt)) {
     lock_expanded = true;
   }
   if (!lock_expanded && st->dragging_in_topbar) {
@@ -926,7 +1005,7 @@ void TopBarAutoHide() {
         WINEVENT_OUTOFCONTEXT);
   }
 
-  const std::wstring& hk = config.GetTopBarToggleHotkey();
+  const std::wstring hk = config.GetTopBarToggleHotkey();
   if (!hk.empty()) {
     const UINT parsed = ParseHotkeys(hk, /*no_repeat=*/false);
     mgr.toggle_mods = LOWORD(parsed);
@@ -942,4 +1021,19 @@ void RefreshTopBarAutoHide() {
   if (coord && ::IsWindow(coord)) {
     ::PostMessageW(coord, kMsgRefresh, 0, 0);
   }
+}
+
+bool IsTopBarHiddenForWindow(HWND chrome_root) {
+  if (!chrome_root) {
+    return false;
+  }
+  const auto& mgr = GetMgr();
+  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+    return false;
+  }
+  auto it = mgr.states.find(chrome_root);
+  if (it == mgr.states.end()) {
+    return false;
+  }
+  return it->second->current_hide_px > 0;
 }
