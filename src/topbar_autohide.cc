@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
@@ -34,7 +35,13 @@ constexpr UINT kMsgMousePing = WM_APP + 0x52;
 constexpr UINT_PTR kSubclassId = 0x54425343;  // 'TBSC'
 constexpr UINT kDefaultDpi = 96;
 constexpr ULONGLONG kMetricsRefreshMs = 600;
-constexpr ULONGLONG kShortcutExpandGraceMs = 1200;
+constexpr ULONGLONG kWindowWarmupMs = 400;
+constexpr ULONGLONG kWheelStreakGapMs = 450;
+constexpr ULONGLONG kTitleInputWindowMs = 15000;
+
+constexpr UINT kCmdBack = 33000;
+constexpr UINT kCmdForward = 33001;
+constexpr UINT kCmdReload = 33002;
 
 UINT GetDpiSafe(HWND hwnd) {
   const HMODULE user32 = ::GetModuleHandleW(L"user32.dll");
@@ -115,10 +122,16 @@ struct WindowState {
   bool animating = false;
   ULONGLONG anim_start_tick = 0;
 
+  ULONGLONG created_tick = 0;
   ULONGLONG hover_enter_tick = 0;
   ULONGLONG leave_tick = 0;
   ULONGLONG force_expand_until = 0;
   ULONGLONG last_metrics_tick = 0;
+  ULONGLONG last_user_input_tick = 0;
+  ULONGLONG last_wheel_up_tick = 0;
+  int wheel_up_streak = 0;
+  bool has_initial_title = false;
+  std::wstring last_title;
   bool dragging_in_topbar = false;
 };
 
@@ -254,11 +267,35 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
       return res;
     }
     case WM_SYSCOMMAND: {
-      const UINT cmd = static_cast<UINT>(wParam & 0xFFF0);
+      const UINT raw_id = static_cast<UINT>(wParam);
+      const UINT cmd = raw_id & 0xFFF0;
       if (st && (cmd == SC_RESTORE || cmd == SC_MINIMIZE ||
                  cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE ||
                  cmd == SC_CLOSE)) {
         RestoreWindowImmediate(st);
+      } else if (st && config.IsTopBarAutoHide() && mgr.runtime_enabled) {
+        const bool is_tab_cmd =
+            (raw_id == IDC_NEW_TAB || raw_id == IDC_CLOSE_TAB ||
+             raw_id == IDC_SELECT_NEXT_TAB ||
+             raw_id == IDC_SELECT_PREVIOUS_TAB);
+        const bool is_nav_cmd =
+            (raw_id == IDC_HOME || raw_id == kCmdBack ||
+             raw_id == kCmdForward || raw_id == kCmdReload ||
+             raw_id == IDC_FOCUS_LOCATION);
+        if ((is_tab_cmd && config.IsTopBarExpandOnTabSwitch()) ||
+            (is_nav_cmd &&
+             (config.IsTopBarExpandOnPageChange() ||
+              config.IsTopBarExpandOnShortcut()))) {
+          const ULONGLONG now = ::GetTickCount64();
+          st->last_user_input_tick = now;
+          st->force_expand_until =
+              std::max(st->force_expand_until,
+                       now + static_cast<ULONGLONG>(
+                                 config.GetTopBarActionExpandMs()));
+          if (mgr.coordinator_hwnd) {
+            ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
+          }
+        }
       }
       break;
     }
@@ -409,12 +446,12 @@ void ApplyHideState(WindowState* st) {
   const bool is_hidden = hide_px > 0;
 
   if (st->is_shift_mode) {
-    // Shift mode: shift window up by `hide_px` while keeping total height
-    // extended by `max_hide_px` so web content never reflows.
     const int base_w = st->base_win_rc.right - st->base_win_rc.left;
     const int base_h = st->base_win_rc.bottom - st->base_win_rc.top;
+    const bool restore_exact =
+        (hide_px == 0 && !st->animating && config.IsTopBarPreserveBottom());
     const int target_y = st->base_win_rc.top - hide_px;
-    const int target_h = base_h + st->max_hide_px;
+    const int target_h = restore_exact ? base_h : (base_h + st->max_hide_px);
 
     RECT cur_win{};
     if (::GetWindowRect(st->hwnd, &cur_win)) {
@@ -423,27 +460,32 @@ void ApplyHideState(WindowState* st) {
           (cur_win.bottom - cur_win.top) != target_h) {
         SetChromeWindowPos(st, st->base_win_rc.left, target_y, base_w,
                            target_h);
-        st->has_applied_shift = true;
+        st->has_applied_shift = !restore_exact;
       }
     }
 
-    // Clip to work area top & bottom so hidden top bar never bleeds onto an
-    // upper monitor and expanded bottom never covers an auto-hide taskbar.
-    const int top_inset = st->base_frame_rc.top - st->base_win_rc.top;
-    const int left_inset = st->base_frame_rc.left - st->base_win_rc.left;
-    const int right_inset = st->base_win_rc.right - st->base_frame_rc.right;
-
-    const int rgn_left = std::max(0, left_inset);
-    const int rgn_right = std::max(rgn_left + 1, base_w - right_inset);
-    const int rgn_top = std::max(0, top_inset + hide_px);
-    const int rgn_bottom =
-        std::max(rgn_top + 1,
-                 static_cast<int>(st->base_work_rc.bottom - target_y));
-
-    if (hide_px == 0 && st->is_zoomed) {
-      ApplyWindowRegion(st, rgn_left, 0, rgn_right, rgn_bottom);
+    if (restore_exact) {
+      ClearWindowRegion(st);
     } else {
-      ApplyWindowRegion(st, rgn_left, rgn_top, rgn_right, rgn_bottom);
+      // Clip to work area / window bottom so hidden top bar never bleeds onto
+      // an upper monitor and animating bottom never overlaps the taskbar.
+      const int top_inset = st->base_frame_rc.top - st->base_win_rc.top;
+      const int left_inset = st->base_frame_rc.left - st->base_win_rc.left;
+      const int right_inset = st->base_win_rc.right - st->base_frame_rc.right;
+
+      const int rgn_left = std::max(0, left_inset);
+      const int rgn_right = std::max(rgn_left + 1, base_w - right_inset);
+      const int rgn_top = std::max(0, top_inset + hide_px);
+      const LONG clip_bottom =
+          std::max(st->base_work_rc.bottom, st->base_frame_rc.bottom);
+      const int rgn_bottom =
+          std::max(rgn_top + 1, static_cast<int>(clip_bottom - target_y));
+
+      if (hide_px == 0 && st->is_zoomed) {
+        ApplyWindowRegion(st, rgn_left, 0, rgn_right, rgn_bottom);
+      } else {
+        ApplyWindowRegion(st, rgn_left, rgn_top, rgn_right, rgn_bottom);
+      }
     }
   } else {
     // Clip mode (floating / small windows): keep window position and size
@@ -798,22 +840,35 @@ void TickTopBarAutoHide() {
     }
   }
 
+  const ULONGLONG now = ::GetTickCount64();
+
   // Add newly discovered windows.
   for (HWND hwnd : roots) {
     if (!mgr.states.contains(hwnd)) {
       auto st = std::make_unique<WindowState>();
       st->hwnd = hwnd;
+      st->created_tick = now;
+      st->last_user_input_tick = now;
+      wchar_t title_buf[512]{};
+      const int title_len = ::GetWindowTextW(hwnd, title_buf, 512);
+      if (title_len > 0) {
+        st->last_title.assign(title_buf, static_cast<size_t>(title_len));
+        st->has_initial_title = true;
+      }
       mgr.states.emplace(hwnd, std::move(st));
     }
   }
 
   POINT pt{};
   ::GetCursorPos(&pt);
-  const ULONGLONG now = ::GetTickCount64();
 
   bool need_fast_timer = false;
   for (auto& [hwnd, st] : mgr.states) {
     if (st->user_sizing_moving) {
+      continue;
+    }
+    if (now - st->created_tick < kWindowWarmupMs) {
+      need_fast_timer = true;
       continue;
     }
     if (!RefreshWindowMetrics(st.get(), now)) {
@@ -833,6 +888,19 @@ void TickTopBarAutoHide() {
   }
 
   UpdateTimerInterval(need_fast_timer ? kFastIntervalMs : kIdleIntervalMs);
+}
+
+void TriggerActionExpand(WindowState* st, ULONGLONG now) {
+  if (!st) {
+    return;
+  }
+  const ULONGLONG hold_ms =
+      static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
+  st->force_expand_until = std::max(st->force_expand_until, now + hold_ms);
+  st->hover_enter_tick = 0;
+  st->leave_tick = 0;
+  StartAnimation(st, true, now);
+  UpdateTimerInterval(kFastIntervalMs);
 }
 
 void CALLBACK WinEventProc(HWINEVENTHOOK,
@@ -860,6 +928,30 @@ void CALLBACK WinEventProc(HWINEVENTHOOK,
       !st->user_sizing_moving) {
     if (!st->is_shift_mode && st->progress < 1.0) {
       ApplyHideState(st);
+    }
+    return;
+  }
+  if (event == EVENT_OBJECT_NAMECHANGE && config.IsTopBarAutoHide() &&
+      mgr.runtime_enabled) {
+    wchar_t title_buf[512]{};
+    const int title_len = ::GetWindowTextW(hwnd, title_buf, 512);
+    const std::wstring cur_title(
+        title_buf, title_len > 0 ? static_cast<size_t>(title_len) : 0);
+    if (!st->has_initial_title) {
+      st->last_title = cur_title;
+      st->has_initial_title = true;
+      return;
+    }
+    if (cur_title != st->last_title) {
+      st->last_title = cur_title;
+      const ULONGLONG now = ::GetTickCount64();
+      const bool want_expand = config.IsTopBarExpandOnTabSwitch() ||
+                               config.IsTopBarExpandOnPageChange();
+      if (want_expand && now - st->created_tick >= kWindowWarmupMs &&
+          ::GetForegroundWindow() == hwnd &&
+          now - st->last_user_input_tick <= kTitleInputWindowMs) {
+        TriggerActionExpand(st, now);
+      }
     }
   }
 }
@@ -899,13 +991,81 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
   return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-bool TopBarMouseHandler(WPARAM wParam, LPARAM) {
+WindowState* FindStateFromPointOrForeground(POINT pt) {
+  auto& mgr = GetMgr();
+  HWND root = GetChromeRootWindowAt(pt);
+  if (!root) {
+    HWND fg = ::GetForegroundWindow();
+    root = fg ? ::GetAncestor(fg, GA_ROOT) : nullptr;
+  }
+  if (!root) {
+    return nullptr;
+  }
+  auto it = mgr.states.find(root);
+  return (it != mgr.states.end()) ? it->second.get() : nullptr;
+}
+
+bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
+  auto& mgr = GetMgr();
+  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+    return false;
+  }
+
+  const ULONGLONG now = ::GetTickCount64();
+  const auto* pmouse = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
+
+  if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN ||
+      wParam == WM_MBUTTONDOWN) {
+    if (pmouse) {
+      if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
+        st->last_user_input_tick = now;
+      }
+    }
+    return false;
+  }
+
+  if (wParam == WM_MOUSEWHEEL && pmouse) {
+    const auto* pwheel = reinterpret_cast<const MOUSEHOOKSTRUCTEX*>(lParam);
+    const int delta = GET_WHEEL_DELTA_WPARAM(pwheel->mouseData);
+    WindowState* st = FindStateFromPointOrForeground(pmouse->pt);
+    if (!st) {
+      return false;
+    }
+    st->last_user_input_tick = now;
+
+    if (delta > 0 && !IsKeyPressed(VK_RBUTTON)) {
+      const int scroll_mode = config.GetTopBarExpandOnScrollUp();
+      if (scroll_mode > 0) {
+        if (now - st->last_wheel_up_tick <= kWheelStreakGapMs) {
+          ++st->wheel_up_streak;
+        } else {
+          st->wheel_up_streak = 1;
+        }
+        st->last_wheel_up_tick = now;
+
+        const int visible_top =
+            st->base_frame_rc.top +
+            (st->is_shift_mode ? 0 : st->current_hide_px);
+        const bool near_top_area =
+            pmouse->pt.y <= visible_top + ScalePx(180, st->dpi);
+        if (scroll_mode == 2 || near_top_area || st->wheel_up_streak >= 3) {
+          TriggerActionExpand(st, now);
+        }
+      }
+    } else if (delta < 0) {
+      st->wheel_up_streak = 0;
+    }
+    return false;
+  }
+
   if (wParam == WM_MOUSEMOVE) {
-    auto& mgr = GetMgr();
-    if (config.IsTopBarAutoHide() && mgr.runtime_enabled &&
-        mgr.coordinator_hwnd) {
+    if (pmouse) {
+      if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
+        st->last_user_input_tick = now;
+      }
+    }
+    if (mgr.coordinator_hwnd) {
       static ULONGLONG last_ping = 0;
-      const ULONGLONG now = ::GetTickCount64();
       if (now - last_ping >= 25) {
         last_ping = now;
         ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
@@ -941,23 +1101,7 @@ bool TopBarKeyboardHandler(WPARAM wParam, LPARAM lParam) {
     return true;
   }
 
-  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled ||
-      !config.IsTopBarExpandOnShortcut()) {
-    return false;
-  }
-
-  const bool ctrl = IsKeyPressed(VK_CONTROL);
-  const bool alt = IsKeyPressed(VK_MENU);
-  const bool shift = IsKeyPressed(VK_SHIFT);
-
-  const bool is_topbar_shortcut =
-      (ctrl && !alt && !shift &&
-       (wParam == 'L' || wParam == 'T' || wParam == 'K')) ||
-      (alt && !ctrl && !shift && wParam == 'D') ||
-      (ctrl && shift && !alt && (wParam == 'B' || wParam == 'O')) ||
-      (!ctrl && !alt && !shift && wParam == VK_F6);
-
-  if (!is_topbar_shortcut) {
+  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
     return false;
   }
 
@@ -967,11 +1111,43 @@ bool TopBarKeyboardHandler(WPARAM wParam, LPARAM lParam) {
     return false;
   }
   auto it = mgr.states.find(root);
-  if (it != mgr.states.end()) {
-    const ULONGLONG now = ::GetTickCount64();
-    it->second->force_expand_until = now + kShortcutExpandGraceMs;
-    StartAnimation(it->second.get(), true, now);
-    UpdateTimerInterval(kFastIntervalMs);
+  if (it == mgr.states.end()) {
+    return false;
+  }
+  WindowState* st = it->second.get();
+  const ULONGLONG now = ::GetTickCount64();
+  st->last_user_input_tick = now;
+
+  const bool ctrl = IsKeyPressed(VK_CONTROL);
+  const bool alt = IsKeyPressed(VK_MENU);
+  const bool shift = IsKeyPressed(VK_SHIFT);
+
+  const bool is_topbar_shortcut =
+      config.IsTopBarExpandOnShortcut() &&
+      ((ctrl && !alt && !shift &&
+        (wParam == 'L' || wParam == 'T' || wParam == 'K')) ||
+       (alt && !ctrl && !shift && wParam == 'D') ||
+       (ctrl && shift && !alt && (wParam == 'B' || wParam == 'O')) ||
+       (!ctrl && !alt && !shift && wParam == VK_F6));
+
+  const bool is_tab_switch_key =
+      config.IsTopBarExpandOnTabSwitch() &&
+      ((ctrl && !alt &&
+        (wParam == VK_TAB || wParam == VK_PRIOR || wParam == VK_NEXT)) ||
+       (ctrl && !alt && !shift &&
+        ((wParam >= '1' && wParam <= '9') || wParam == 'W')) ||
+       (ctrl && !alt && shift && wParam == 'T') ||
+       (ctrl && !alt && !shift && wParam == VK_F4));
+
+  const bool is_page_nav_key =
+      config.IsTopBarExpandOnPageChange() &&
+      ((alt && !ctrl && !shift &&
+        (wParam == VK_LEFT || wParam == VK_RIGHT)) ||
+       (!ctrl && !alt && !shift && wParam == VK_F5) ||
+       (ctrl && !alt && !shift && wParam == 'R'));
+
+  if (is_topbar_shortcut || is_tab_switch_key || is_page_nav_key) {
+    TriggerActionExpand(st, now);
   }
   return false;
 }
@@ -1000,7 +1176,7 @@ void TopBarAutoHide() {
 
   if (!mgr.win_event_hook) {
     mgr.win_event_hook = ::SetWinEventHook(
-        EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE, nullptr,
+        EVENT_OBJECT_DESTROY, EVENT_OBJECT_NAMECHANGE, nullptr,
         WinEventProc, ::GetCurrentProcessId(), ::GetCurrentThreadId(),
         WINEVENT_OUTOFCONTEXT);
   }

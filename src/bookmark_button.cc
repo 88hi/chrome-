@@ -76,6 +76,10 @@ struct ButtonEntry {
   HWND btn_hwnd = nullptr;
   UINT dpi = kDefaultDpi;
   int size_px = 28;
+  bool visible = false;
+  int last_x = 0;
+  int last_y = 0;
+  int last_sz = 0;
   bool hovered = false;
   bool pressed = false;
   bool dragging = false;
@@ -238,6 +242,13 @@ void PaintLayeredButton(ButtonEntry* entry) {
   ::ReleaseDC(nullptr, screen_dc);
 }
 
+void HideButtonIfVisible(ButtonEntry* entry) {
+  if (entry->visible || ::IsWindowVisible(entry->btn_hwnd)) {
+    ::ShowWindow(entry->btn_hwnd, SW_HIDE);
+    entry->visible = false;
+  }
+}
+
 void UpdateButtonPosition(ButtonEntry* entry) {
   if (!entry || !entry->btn_hwnd) {
     return;
@@ -248,14 +259,14 @@ void UpdateButtonPosition(ButtonEntry* entry) {
       ::IsIconic(entry->chrome_root) ||
       IsChromeWindowFullscreen(entry->chrome_root) ||
       IsTopBarHiddenForWindow(entry->chrome_root)) {
-    ::ShowWindow(entry->btn_hwnd, SW_HIDE);
+    HideButtonIfVisible(entry);
     return;
   }
 
   const int anchor_mode = config.GetBookmarksButtonAnchor();
   const auto anchor = FindBookmarkButtonAnchor(entry->chrome_root, anchor_mode);
   if (!anchor) {
-    ::ShowWindow(entry->btn_hwnd, SW_HIDE);
+    HideButtonIfVisible(entry);
     return;
   }
 
@@ -286,8 +297,36 @@ void UpdateButtonPosition(ButtonEntry* entry) {
 
   const bool size_changed = (new_sz != entry->size_px);
   entry->size_px = new_sz;
-  ::SetWindowPos(entry->btn_hwnd, HWND_TOP, x, y, new_sz, new_sz,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+  const HWND prev_above_owner = ::GetWindow(entry->chrome_root, GW_HWNDPREV);
+  const bool already_above_owner = (prev_above_owner == entry->btn_hwnd);
+  const bool geom_unchanged = entry->visible && entry->last_x == x &&
+                              entry->last_y == y && entry->last_sz == new_sz;
+
+  if (geom_unchanged && already_above_owner) {
+    if (size_changed) {
+      PaintLayeredButton(entry);
+    }
+    return;
+  }
+
+  UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+  HWND insert_after = nullptr;
+  if (already_above_owner) {
+    flags |= SWP_NOZORDER;
+  } else {
+    insert_after = prev_above_owner ? prev_above_owner : HWND_TOP;
+  }
+  if (!entry->visible) {
+    flags |= SWP_SHOWWINDOW;
+  }
+
+  ::SetWindowPos(entry->btn_hwnd, insert_after, x, y, new_sz, new_sz, flags);
+  entry->visible = true;
+  entry->last_x = x;
+  entry->last_y = y;
+  entry->last_sz = new_sz;
+
   if (size_changed) {
     PaintLayeredButton(entry);
   }

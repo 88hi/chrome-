@@ -211,7 +211,7 @@ void Config::ReloadTopBarConfig() {
       std::clamp(GetIniInt(L"topbar", L"floating_mode", 1), 0, 1),
       std::memory_order_relaxed);
   topbar_trigger_height_.store(
-      std::clamp(GetIniInt(L"topbar", L"trigger_height", 6), 1, 40),
+      std::clamp(GetIniInt(L"topbar", L"trigger_height", 8), 1, 40),
       std::memory_order_relaxed);
   topbar_hover_delay_.store(
       std::clamp(GetIniInt(L"topbar", L"hover_delay", 60), 0, 1000),
@@ -245,6 +245,21 @@ void Config::ReloadTopBarConfig() {
       std::memory_order_relaxed);
   topbar_pause_in_fullscreen_.store(
       GetIniInt(L"topbar", L"pause_in_fullscreen", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_expand_on_scroll_up_.store(
+      std::clamp(GetIniInt(L"topbar", L"expand_on_scroll_up", 1), 0, 2),
+      std::memory_order_relaxed);
+  topbar_expand_on_tab_switch_.store(
+      GetIniInt(L"topbar", L"expand_on_tab_switch", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_expand_on_page_change_.store(
+      GetIniInt(L"topbar", L"expand_on_page_change", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_action_expand_ms_.store(
+      std::clamp(GetIniInt(L"topbar", L"action_expand_ms", 1500), 300, 5000),
+      std::memory_order_relaxed);
+  topbar_preserve_bottom_.store(
+      GetIniInt(L"topbar", L"preserve_bottom", 1) != 0,
       std::memory_order_relaxed);
   topbar_min_window_width_.store(
       std::clamp(GetIniInt(L"topbar", L"min_window_width", 320), 100, 2000),

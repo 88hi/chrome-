@@ -357,7 +357,7 @@ std::string BuildConfigJson() {
   AppendJsonField(json, "floating_mode",
                   GetIniInt(L"topbar", L"floating_mode", 1), first);
   AppendJsonField(json, "trigger_height",
-                  GetIniInt(L"topbar", L"trigger_height", 6), first);
+                  GetIniInt(L"topbar", L"trigger_height", 8), first);
   AppendJsonField(json, "hover_delay",
                   GetIniInt(L"topbar", L"hover_delay", 60), first);
   AppendJsonField(json, "collapse_delay",
@@ -381,6 +381,17 @@ std::string BuildConfigJson() {
                   GetIniInt(L"topbar", L"keep_on_drag", 1) != 0, first);
   AppendJsonField(json, "pause_in_fullscreen",
                   GetIniInt(L"topbar", L"pause_in_fullscreen", 1) != 0, first);
+  AppendJsonField(json, "expand_on_scroll_up",
+                  GetIniInt(L"topbar", L"expand_on_scroll_up", 1), first);
+  AppendJsonField(json, "expand_on_tab_switch",
+                  GetIniInt(L"topbar", L"expand_on_tab_switch", 1) != 0, first);
+  AppendJsonField(json, "expand_on_page_change",
+                  GetIniInt(L"topbar", L"expand_on_page_change", 1) != 0,
+                  first);
+  AppendJsonField(json, "action_expand_ms",
+                  GetIniInt(L"topbar", L"action_expand_ms", 1500), first);
+  AppendJsonField(json, "preserve_bottom",
+                  GetIniInt(L"topbar", L"preserve_bottom", 1) != 0, first);
   AppendJsonField(json, "min_window_width",
                   GetIniInt(L"topbar", L"min_window_width", 320), first);
   AppendJsonField(json, "min_window_height",
@@ -637,6 +648,15 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"topbar.keep_on_drag", L"topbar", L"keep_on_drag", true, 0, 1},
     {"topbar.pause_in_fullscreen", L"topbar", L"pause_in_fullscreen", true, 0,
      1},
+    {"topbar.expand_on_scroll_up", L"topbar", L"expand_on_scroll_up", true, 0,
+     2},
+    {"topbar.expand_on_tab_switch", L"topbar", L"expand_on_tab_switch", true, 0,
+     1},
+    {"topbar.expand_on_page_change", L"topbar", L"expand_on_page_change", true,
+     0, 1},
+    {"topbar.action_expand_ms", L"topbar", L"action_expand_ms", true, 300,
+     5000},
+    {"topbar.preserve_bottom", L"topbar", L"preserve_bottom", true, 0, 1},
     {"topbar.min_window_width", L"topbar", L"min_window_width", true, 100,
      2000},
     {"topbar.min_window_height", L"topbar", L"min_window_height", true, 100,
@@ -867,6 +887,14 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">弹窗/菜单打开时保持展开</span><span class="d">keep_on_popup（书签弹窗、扩展弹窗、右键菜单）</span></div><input type="checkbox" id="topbar.keep_on_popup"></div>
     <div class="row"><div class="label"><span class="t">拖拽标签页时保持展开</span><span class="d">keep_on_drag</span></div><input type="checkbox" id="topbar.keep_on_drag"></div>
     <div class="row"><div class="label"><span class="t">全屏时暂停自动折叠</span><span class="d">pause_in_fullscreen（F11 或视频全屏时不干扰）</span></div><input type="checkbox" id="topbar.pause_in_fullscreen"></div>
+    <div class="row">
+      <div class="label"><span class="t">滚轮上滚到顶时展开 (expand_on_scroll_up)</span><span class="d">向上滚动页面到顶部时自动展开顶栏</span></div>
+      <select id="topbar.expand_on_scroll_up"><option value="1">智能（顶部区域或连续上滚时展开）</option><option value="2">任意向上滚轮即展开</option><option value="0">关闭</option></select>
+    </div>
+    <div class="row"><div class="label"><span class="t">切换标签页时自动展开</span><span class="d">expand_on_tab_switch（Ctrl+Tab / 右键滚轮 / 切换或新建关闭标签）</span></div><input type="checkbox" id="topbar.expand_on_tab_switch"></div>
+    <div class="row"><div class="label"><span class="t">换页面/跳转加载时自动展开</span><span class="d">expand_on_page_change（点击链接跳转、前进后退、刷新）</span></div><input type="checkbox" id="topbar.expand_on_page_change"></div>
+    <div class="row"><div class="label"><span class="t">动作触发后展开停留时长 (action_expand_ms)</span><span class="d">切标签/换页/滚到顶展开后停留毫秒数（300 - 5000）</span></div><input type="number" id="topbar.action_expand_ms" min="300" max="5000" step="100"></div>
+    <div class="row"><div class="label"><span class="t">底部贴齐防遮挡 (preserve_bottom)</span><span class="d">展开时恢复窗口原高度，防止底部被 Windows 任务栏遮挡</span></div><input type="checkbox" id="topbar.preserve_bottom"></div>
     <div class="row"><div class="label"><span class="t">最小生效窗口宽度 (min_window_width)</span><span class="d">低于此宽度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_width" min="100" max="2000" step="20"></div>
     <div class="row"><div class="label"><span class="t">最小生效窗口高度 (min_window_height)</span><span class="d">低于此高度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_height" min="100" max="2000" step="20"></div>
   </section>
@@ -923,7 +951,9 @@ const fields = [
   'topbar.trigger_height','topbar.hover_delay','topbar.collapse_delay','topbar.animation_ms',
   'topbar.hover_keep_margin','topbar.peek_height','topbar.height_offset',
   'topbar.keep_on_omnibox_focus','topbar.expand_on_shortcut','topbar.keep_on_popup',
-  'topbar.keep_on_drag','topbar.pause_in_fullscreen','topbar.min_window_width','topbar.min_window_height',
+  'topbar.keep_on_drag','topbar.pause_in_fullscreen','topbar.expand_on_scroll_up',
+  'topbar.expand_on_tab_switch','topbar.expand_on_page_change','topbar.action_expand_ms',
+  'topbar.preserve_bottom','topbar.min_window_width','topbar.min_window_height',
   'proxy.enabled','proxy.server','proxy.bypass_list',
   'general.ui_scale','general.boss_key','general.translate_key','general.command_line',
   'general.data_dir','general.cache_dir','general.launch_on_startup',

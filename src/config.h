@@ -185,6 +185,21 @@ class Config {
   bool IsTopBarPauseInFullscreen() const {
     return topbar_pause_in_fullscreen_.load(std::memory_order_relaxed);
   }
+  int GetTopBarExpandOnScrollUp() const {
+    return topbar_expand_on_scroll_up_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarExpandOnTabSwitch() const {
+    return topbar_expand_on_tab_switch_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarExpandOnPageChange() const {
+    return topbar_expand_on_page_change_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarActionExpandMs() const {
+    return topbar_action_expand_ms_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarPreserveBottom() const {
+    return topbar_preserve_bottom_.load(std::memory_order_relaxed);
+  }
   int GetTopBarMinWindowWidth() const {
     return topbar_min_window_width_.load(std::memory_order_relaxed);
   }
@@ -281,6 +296,11 @@ class Config {
   std::atomic<bool> topbar_keep_on_popup_{true};
   std::atomic<bool> topbar_keep_on_drag_{true};
   std::atomic<bool> topbar_pause_in_fullscreen_{true};
+  std::atomic<int> topbar_expand_on_scroll_up_{1};
+  std::atomic<bool> topbar_expand_on_tab_switch_{true};
+  std::atomic<bool> topbar_expand_on_page_change_{true};
+  std::atomic<int> topbar_action_expand_ms_{1500};
+  std::atomic<bool> topbar_preserve_bottom_{true};
   std::atomic<int> topbar_min_window_width_{320};
   std::atomic<int> topbar_min_window_height_{240};
 
