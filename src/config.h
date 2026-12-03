@@ -13,6 +13,7 @@ class Config {
 
   void ReloadTabsConfig();
   void ReloadBookmarksConfig();
+  void ReloadTopBarConfig();
   void UpdateBookmarkPopupSize(int column_width, int max_height);
   void UpdateBookmarkButtonOffset(int offset_x, int offset_y);
 
@@ -137,6 +138,62 @@ class Config {
     return bookmarks_show_other_.load(std::memory_order_relaxed);
   }
 
+  // topbar auto-hide (atomic for hot-reload)
+  bool IsTopBarAutoHide() const {
+    return topbar_auto_hide_.load(std::memory_order_relaxed);
+  }
+  const std::wstring& GetTopBarToggleHotkey() const {
+    return topbar_toggle_hotkey_;
+  }
+  int GetTopBarWindowMode() const {
+    return topbar_window_mode_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarFloatingMode() const {
+    return topbar_floating_mode_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarTriggerHeight() const {
+    return topbar_trigger_height_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarHoverDelay() const {
+    return topbar_hover_delay_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarCollapseDelay() const {
+    return topbar_collapse_delay_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarAnimationMs() const {
+    return topbar_animation_ms_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarHoverKeepMargin() const {
+    return topbar_hover_keep_margin_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarPeekHeight() const {
+    return topbar_peek_height_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarHeightOffset() const {
+    return topbar_height_offset_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarKeepOnOmniboxFocus() const {
+    return topbar_keep_on_omnibox_focus_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarExpandOnShortcut() const {
+    return topbar_expand_on_shortcut_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarKeepOnPopup() const {
+    return topbar_keep_on_popup_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarKeepOnDrag() const {
+    return topbar_keep_on_drag_.load(std::memory_order_relaxed);
+  }
+  bool IsTopBarPauseInFullscreen() const {
+    return topbar_pause_in_fullscreen_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarMinWindowWidth() const {
+    return topbar_min_window_width_.load(std::memory_order_relaxed);
+  }
+  int GetTopBarMinWindowHeight() const {
+    return topbar_min_window_height_.load(std::memory_order_relaxed);
+  }
+
   // keymapping
   using KeyMappingPair = std::pair<std::wstring, std::wstring>;
   const auto& GetKeyMappings() const { return key_mappings_; }
@@ -208,6 +265,26 @@ class Config {
   std::atomic<uint32_t> bookmarks_text_color_{0x202124};
   std::atomic<uint32_t> bookmarks_hover_color_{0xE8F0FE};
   std::atomic<bool> bookmarks_show_other_{true};
+
+  // topbar auto-hide
+  std::atomic<bool> topbar_auto_hide_{false};
+  std::wstring topbar_toggle_hotkey_;
+  std::atomic<int> topbar_window_mode_{0};
+  std::atomic<int> topbar_floating_mode_{1};
+  std::atomic<int> topbar_trigger_height_{6};
+  std::atomic<int> topbar_hover_delay_{60};
+  std::atomic<int> topbar_collapse_delay_{300};
+  std::atomic<int> topbar_animation_ms_{120};
+  std::atomic<int> topbar_hover_keep_margin_{16};
+  std::atomic<int> topbar_peek_height_{0};
+  std::atomic<int> topbar_height_offset_{0};
+  std::atomic<bool> topbar_keep_on_omnibox_focus_{true};
+  std::atomic<bool> topbar_expand_on_shortcut_{true};
+  std::atomic<bool> topbar_keep_on_popup_{true};
+  std::atomic<bool> topbar_keep_on_drag_{true};
+  std::atomic<bool> topbar_pause_in_fullscreen_{true};
+  std::atomic<int> topbar_min_window_width_{320};
+  std::atomic<int> topbar_min_window_height_{240};
 
   // keymapping
   std::vector<KeyMappingPair> key_mappings_;

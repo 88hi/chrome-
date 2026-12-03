@@ -1,5 +1,6 @@
 #include "uia.h"
 
+#include <dwmapi.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 
@@ -1547,4 +1548,54 @@ std::optional<BookmarkAnchorRect> FindBookmarkButtonAnchor(HWND hwnd,
 
 bool IsChromeWindowFullscreen(HWND hwnd) {
   return hwnd && IsWindowFullScreen(hwnd);
+}
+
+std::optional<TopBarMetrics> GetChromeTopBarMetrics(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd) || !IsWindowVisible(hwnd)) {
+    return std::nullopt;
+  }
+
+  RECT win_rc{};
+  if (!GetWindowRect(hwnd, &win_rc) || IsRectEmpty(&win_rc)) {
+    return std::nullopt;
+  }
+
+  RECT frame_rc = win_rc;
+  RECT dwm_rc{};
+  if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                      &dwm_rc, sizeof(dwm_rc))) &&
+      !IsRectEmpty(&dwm_rc)) {
+    frame_rc = dwm_rc;
+  }
+
+  const UiaSession* session = GetUiaSession();
+  if (!session) {
+    return std::nullopt;
+  }
+
+  const auto window_element = GetElementFromWindow(*session, hwnd);
+  if (!window_element) {
+    return std::nullopt;
+  }
+
+  const auto top_container = FindShallowDescendantByClasses(
+      session->control_view_walker.Get(), window_element,
+      {L"TopContainerView"}, /*max_visited=*/256);
+  if (!top_container) {
+    return std::nullopt;
+  }
+
+  RECT top_rc{};
+  if (FAILED(top_container->get_CurrentBoundingRectangle(&top_rc)) ||
+      IsRectEmpty(&top_rc)) {
+    return std::nullopt;
+  }
+
+  const int visible_top_height =
+      static_cast<int>(top_rc.bottom - frame_rc.top);
+  if (visible_top_height <= 0) {
+    return std::nullopt;
+  }
+
+  return TopBarMetrics{top_rc, win_rc, frame_rc, visible_top_height};
 }

@@ -99,6 +99,10 @@ void Config::LoadConfig() {
   bookmarks_hotkey_ = GetIniString(L"bookmarks", L"hotkey", L"");
   ReloadBookmarksConfig();
 
+  // topbar
+  topbar_toggle_hotkey_ = GetIniString(L"topbar", L"toggle_hotkey", L"");
+  ReloadTopBarConfig();
+
   // keymapping
   LoadKeyMappings();
 }
@@ -194,6 +198,59 @@ void Config::ReloadBookmarksConfig() {
     std::unique_lock lock(g_bookmarks_font_mutex);
     bookmarks_font_family_ = std::move(font);
   }
+}
+
+void Config::ReloadTopBarConfig() {
+  topbar_auto_hide_.store(GetIniInt(L"topbar", L"auto_hide", 1) != 0,
+                         std::memory_order_relaxed);
+  topbar_window_mode_.store(
+      std::clamp(GetIniInt(L"topbar", L"window_mode", 0), 0, 2),
+      std::memory_order_relaxed);
+  topbar_floating_mode_.store(
+      std::clamp(GetIniInt(L"topbar", L"floating_mode", 1), 0, 1),
+      std::memory_order_relaxed);
+  topbar_trigger_height_.store(
+      std::clamp(GetIniInt(L"topbar", L"trigger_height", 6), 1, 40),
+      std::memory_order_relaxed);
+  topbar_hover_delay_.store(
+      std::clamp(GetIniInt(L"topbar", L"hover_delay", 60), 0, 1000),
+      std::memory_order_relaxed);
+  topbar_collapse_delay_.store(
+      std::clamp(GetIniInt(L"topbar", L"collapse_delay", 300), 0, 3000),
+      std::memory_order_relaxed);
+  topbar_animation_ms_.store(
+      std::clamp(GetIniInt(L"topbar", L"animation_ms", 120), 0, 1000),
+      std::memory_order_relaxed);
+  topbar_hover_keep_margin_.store(
+      std::clamp(GetIniInt(L"topbar", L"hover_keep_margin", 16), 0, 100),
+      std::memory_order_relaxed);
+  topbar_peek_height_.store(
+      std::clamp(GetIniInt(L"topbar", L"peek_height", 0), 0, 12),
+      std::memory_order_relaxed);
+  topbar_height_offset_.store(
+      std::clamp(GetIniInt(L"topbar", L"height_offset", 0), -40, 40),
+      std::memory_order_relaxed);
+  topbar_keep_on_omnibox_focus_.store(
+      GetIniInt(L"topbar", L"keep_on_omnibox_focus", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_expand_on_shortcut_.store(
+      GetIniInt(L"topbar", L"expand_on_shortcut", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_keep_on_popup_.store(
+      GetIniInt(L"topbar", L"keep_on_popup", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_keep_on_drag_.store(
+      GetIniInt(L"topbar", L"keep_on_drag", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_pause_in_fullscreen_.store(
+      GetIniInt(L"topbar", L"pause_in_fullscreen", 1) != 0,
+      std::memory_order_relaxed);
+  topbar_min_window_width_.store(
+      std::clamp(GetIniInt(L"topbar", L"min_window_width", 320), 100, 2000),
+      std::memory_order_relaxed);
+  topbar_min_window_height_.store(
+      std::clamp(GetIniInt(L"topbar", L"min_window_height", 240), 100, 2000),
+      std::memory_order_relaxed);
 }
 
 std::wstring Config::GetBookmarksFontFamily() const {

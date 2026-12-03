@@ -206,6 +206,7 @@ add_library(chrome_plus SHARED
   src/settings_server.cc
   src/superdrag.cc
   src/tabbookmark.cc
+  src/topbar_autohide.cc
   src/uia.cc
   src/update.cc
   src/upgradenotification.cc
@@ -250,6 +251,7 @@ target_link_libraries(chrome_plus PRIVATE
   dwrite
   windowscodecs
   dwmapi
+  comctl32
   detours
   mini_gzip
   zstd

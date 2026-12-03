@@ -24,6 +24,7 @@
 #include "settings_server.h"
 #include "superdrag.h"
 #include "tabbookmark.h"
+#include "topbar_autohide.h"
 #include "update.h"
 #include "upgradenotification.h"
 #include "utils.h"
@@ -57,6 +58,9 @@ void ChromePlus() {
 
   // Top-left bookmark trigger button and multi-column bookmark popup.
   BookmarkButton();
+
+  // Auto-collapse top bar (tab strip + toolbar) and expand on hover.
+  TopBarAutoHide();
 
   // Install input hooks (must be called after all handlers are registered).
   InstallInputHooks();

@@ -44,4 +44,12 @@ struct BookmarkAnchorRect {
     int anchor_mode);
 [[nodiscard]] bool IsChromeWindowFullscreen(HWND hwnd);
 
+struct TopBarMetrics {
+  RECT top_container_rect{};
+  RECT window_rect{};
+  RECT frame_rect{};
+  int visible_top_height = 0;
+};
+[[nodiscard]] std::optional<TopBarMetrics> GetChromeTopBarMetrics(HWND hwnd);
+
 #endif  // CHROME_PLUS_SRC_UIA_H_
