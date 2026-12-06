@@ -1935,12 +1935,13 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
         return 0;
       }
       break;
-    case kMsgRefreshConfig:
+    case kMsgRefreshConfig: {
       ReloadHotkeyParsed();
-      if (mgr.popup_hwnd && ::IsWindow(mgr.popup_hwnd)) {
-        ::InvalidateRect(mgr.popup_hwnd, nullptr, FALSE);
+      if (HWND popup = GetMgr().popup_hwnd; popup && ::IsWindow(popup)) {
+        ::InvalidateRect(popup, nullptr, FALSE);
       }
       return 0;
+    }
   }
   return ::DefWindowProcW(hwnd, msg, wParam, lParam);
 }
