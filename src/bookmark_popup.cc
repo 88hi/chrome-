@@ -31,6 +31,7 @@
 #include "portable.h"
 #include "settings_server.h"
 #include "tabbookmark.h"
+#include "topbar_autohide.h"
 #include "utils.h"
 
 namespace {
@@ -396,7 +397,8 @@ RECT ComputeCenteredNativePopupRect(HWND chrome_root) {
   RECT ref = work;
   if (chrome_root && ::IsWindow(chrome_root) && !::IsIconic(chrome_root)) {
     RECT win_rc{};
-    if (::GetWindowRect(chrome_root, &win_rc) &&
+    if ((GetTopBarBaseFrameRect(chrome_root, &win_rc) ||
+         ::GetWindowRect(chrome_root, &win_rc)) &&
         win_rc.right - win_rc.left >= 200 &&
         win_rc.bottom - win_rc.top >= 200) {
       ref = win_rc;

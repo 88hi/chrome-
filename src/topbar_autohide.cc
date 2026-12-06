@@ -175,6 +175,7 @@ struct TopBarManager {
   bool class_registered = false;
   bool toast_class_registered = false;
   bool runtime_enabled = true;
+  bool last_config_auto_hide = true;
   bool last_effective_enabled = true;
   bool initialized_effective = false;
   UINT toggle_vk = 0;
@@ -307,7 +308,7 @@ void PaintToastWindow(BYTE alpha) {
       }
 
       ComPtr<IDWriteTextFormat> fmt;
-      const float font_px = static_cast<float>(ScalePx(13, mgr.toast_dpi));
+      const float font_px = static_cast<float>(ScalePx(14, mgr.toast_dpi));
       if (SUCCEEDED(mgr.dwrite_factory->CreateTextFormat(
               L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px,
@@ -388,13 +389,19 @@ void ShowTopBarToggleToast(bool enabled) {
   mgr.toast_text =
       enabled ? L"\u9876\u680f\u81ea\u52a8\u6298\u53e0\uff1a\u5df2\u5f00\u542f"
               : L"\u9876\u680f\u81ea\u52a8\u6298\u53e0\uff1a\u5df2\u5173\u95ed";
-  mgr.toast_w = ScalePx(216, mgr.toast_dpi);
-  mgr.toast_h = ScalePx(36, mgr.toast_dpi);
+  mgr.toast_w = ScalePx(240, mgr.toast_dpi);
+  mgr.toast_h = ScalePx(44, mgr.toast_dpi);
   mgr.toast_start_tick = ::GetTickCount64();
 
-  const int x =
-      (anchor_rc.left + anchor_rc.right - mgr.toast_w) / 2;
-  const int y = anchor_rc.top + ScalePx(enabled ? 20 : 92, mgr.toast_dpi);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  HMONITOR mon = ::MonitorFromRect(&anchor_rc, MONITOR_DEFAULTTONEAREST);
+  RECT screen_rc = anchor_rc;
+  if (mon && ::GetMonitorInfoW(mon, &mi)) {
+    screen_rc = mi.rcMonitor;
+  }
+  const int x = (screen_rc.left + screen_rc.right - mgr.toast_w) / 2;
+  const int y = (screen_rc.top + screen_rc.bottom - mgr.toast_h) / 2;
 
   ::SetWindowPos(mgr.toast_hwnd, HWND_TOPMOST, x, y, mgr.toast_w, mgr.toast_h,
                  SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -524,7 +531,7 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
                  cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE ||
                  cmd == SC_CLOSE)) {
         RestoreWindowImmediate(st);
-      } else if (st && config.IsTopBarAutoHide() && mgr.runtime_enabled) {
+      } else if (st && mgr.runtime_enabled) {
         const bool is_tab_cmd =
             (raw_id == IDC_NEW_TAB || raw_id == IDC_CLOSE_TAB ||
              raw_id == IDC_SELECT_NEXT_TAB ||
@@ -597,6 +604,9 @@ bool IsEligibleChromeRoot(HWND hwnd) {
     return false;
   }
   if (!IsChromeWindow(hwnd)) {
+    return false;
+  }
+  if (IsNativeBookmarkPopupWindow(hwnd)) {
     return false;
   }
   if (::GetWindow(hwnd, GW_OWNER) != nullptr) {
@@ -1079,7 +1089,7 @@ void RestoreAllWindows() {
 
 void TickTopBarAutoHide() {
   auto& mgr = GetMgr();
-  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+  if (!mgr.runtime_enabled) {
     if (!mgr.states.empty()) {
       RestoreAllWindows();
     }
@@ -1195,8 +1205,7 @@ void CALLBACK WinEventProc(HWINEVENTHOOK,
     }
     return;
   }
-  if (event == EVENT_OBJECT_NAMECHANGE && config.IsTopBarAutoHide() &&
-      mgr.runtime_enabled) {
+  if (event == EVENT_OBJECT_NAMECHANGE && mgr.runtime_enabled) {
     wchar_t title_buf[512]{};
     const int title_len = ::GetWindowTextW(hwnd, title_buf, 512);
     const std::wstring cur_title(
@@ -1268,11 +1277,23 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       for (auto& [root, st] : mgr.states) {
         st->last_metrics_tick = 0;
       }
-      const bool effective = config.IsTopBarAutoHide() && mgr.runtime_enabled;
-      if (mgr.initialized_effective && effective != mgr.last_effective_enabled) {
-        ShowTopBarToggleToast(effective);
+      const bool cfg_enabled = config.IsTopBarAutoHide();
+      if (!mgr.initialized_effective) {
+        mgr.runtime_enabled = cfg_enabled;
+        mgr.last_config_auto_hide = cfg_enabled;
+        mgr.last_effective_enabled = cfg_enabled;
+        mgr.initialized_effective = true;
+      } else {
+        if (cfg_enabled != mgr.last_config_auto_hide) {
+          mgr.runtime_enabled = cfg_enabled;
+          mgr.last_config_auto_hide = cfg_enabled;
+        }
+        const bool effective = mgr.runtime_enabled;
+        if (effective != mgr.last_effective_enabled) {
+          ShowTopBarToggleToast(effective);
+          mgr.last_effective_enabled = effective;
+        }
       }
-      mgr.last_effective_enabled = effective;
       mgr.initialized_effective = true;
       TickTopBarAutoHide();
       return 0;
@@ -1297,7 +1318,7 @@ WindowState* FindStateFromPointOrForeground(POINT pt) {
 
 bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
   auto& mgr = GetMgr();
-  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+  if (!mgr.runtime_enabled) {
     return false;
   }
 
@@ -1391,7 +1412,7 @@ bool TopBarKeyboardHandler(WPARAM wParam, LPARAM lParam) {
     return true;
   }
 
-  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+  if (!mgr.runtime_enabled) {
     return false;
   }
 
@@ -1477,7 +1498,9 @@ void TopBarAutoHide() {
     mgr.toggle_mods = LOWORD(parsed);
     mgr.toggle_vk = HIWORD(parsed);
   }
-  mgr.last_effective_enabled = config.IsTopBarAutoHide() && mgr.runtime_enabled;
+  mgr.runtime_enabled = config.IsTopBarAutoHide();
+  mgr.last_config_auto_hide = mgr.runtime_enabled;
+  mgr.last_effective_enabled = mgr.runtime_enabled;
   mgr.initialized_effective = true;
 
   RegisterMouseHandler(TopBarMouseHandler, HandlerPriority::kLow);
@@ -1496,7 +1519,7 @@ bool IsTopBarHiddenForWindow(HWND chrome_root) {
     return false;
   }
   const auto& mgr = GetMgr();
-  if (!config.IsTopBarAutoHide() || !mgr.runtime_enabled) {
+  if (!mgr.runtime_enabled) {
     return false;
   }
   auto it = mgr.states.find(chrome_root);
@@ -1504,4 +1527,25 @@ bool IsTopBarHiddenForWindow(HWND chrome_root) {
     return false;
   }
   return it->second->current_hide_px > 0;
+}
+
+bool GetTopBarBaseFrameRect(HWND chrome_root, RECT* out_rect) {
+  if (!chrome_root || !out_rect) {
+    return false;
+  }
+  const auto& mgr = GetMgr();
+  if (!mgr.runtime_enabled) {
+    return false;
+  }
+  auto it = mgr.states.find(chrome_root);
+  if (it == mgr.states.end() || !it->second) {
+    return false;
+  }
+  const RECT& base_rc = it->second->base_frame_rc;
+  if (base_rc.right - base_rc.left < 200 ||
+      base_rc.bottom - base_rc.top < 200) {
+    return false;
+  }
+  *out_rect = base_rc;
+  return true;
 }
