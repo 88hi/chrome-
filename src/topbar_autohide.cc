@@ -157,6 +157,7 @@ struct WindowState {
   ULONGLONG hover_enter_tick = 0;
   ULONGLONG leave_tick = 0;
   ULONGLONG force_expand_until = 0;
+  bool action_expand_active = false;
   ULONGLONG last_metrics_tick = 0;
   ULONGLONG last_user_input_tick = 0;
   ULONGLONG last_wheel_up_tick = 0;
@@ -546,12 +547,15 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
               config.IsTopBarExpandOnShortcut()))) {
           const ULONGLONG now = ::GetTickCount64();
           st->last_user_input_tick = now;
-          st->force_expand_until =
-              std::max(st->force_expand_until,
-                       now + static_cast<ULONGLONG>(
-                                 config.GetTopBarActionExpandMs()));
-          if (mgr.coordinator_hwnd) {
-            ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
+          const ULONGLONG hold_ms =
+              static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
+          if (hold_ms > 0) {
+            st->force_expand_until =
+                std::max(st->force_expand_until, now + hold_ms);
+            st->action_expand_active = true;
+            if (mgr.coordinator_hwnd) {
+              ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
+            }
           }
         }
       }
@@ -983,6 +987,10 @@ void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
     st->dragging_in_topbar = false;
   }
 
+  if (in_expanded_zone) {
+    st->action_expand_active = false;
+  }
+
   bool lock_expanded = false;
   if (now < st->force_expand_until) {
     lock_expanded = true;
@@ -990,12 +998,15 @@ void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
   if (!lock_expanded && config.IsTopBarKeepOnOmniboxFocus() &&
       ::GetForegroundWindow() == st->hwnd && IsOmniboxFocused()) {
     lock_expanded = true;
+    st->action_expand_active = false;
   }
   if (!lock_expanded && HasActivePopupOrMenu(st->hwnd, pt)) {
     lock_expanded = true;
+    st->action_expand_active = false;
   }
   if (!lock_expanded && st->dragging_in_topbar) {
     lock_expanded = true;
+    st->action_expand_active = false;
   }
 
   if (lock_expanded) {
@@ -1008,6 +1019,13 @@ void EvaluateWindowHover(WindowState* st, POINT pt, ULONGLONG now) {
   if (st->target_expanded) {
     if (in_expanded_zone) {
       st->leave_tick = 0;
+      st->action_expand_active = false;
+    } else if (st->action_expand_active) {
+      st->action_expand_active = false;
+      st->force_expand_until = 0;
+      st->hover_enter_tick = 0;
+      st->leave_tick = 0;
+      StartAnimation(st, false, now);
     } else {
       if (st->leave_tick == 0) {
         st->leave_tick = now;
@@ -1170,7 +1188,11 @@ void TriggerActionExpand(WindowState* st, ULONGLONG now) {
   }
   const ULONGLONG hold_ms =
       static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
+  if (hold_ms == 0) {
+    return;
+  }
   st->force_expand_until = std::max(st->force_expand_until, now + hold_ms);
+  st->action_expand_active = true;
   st->hover_enter_tick = 0;
   st->leave_tick = 0;
   StartAnimation(st, true, now);
