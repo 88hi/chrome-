@@ -35,6 +35,7 @@
 #include "inputhook.h"
 #include "sqlite3.h"
 #include "tabbookmark.h"
+#include "topbar_autohide.h"
 #include "uia.h"
 #include "utils.h"
 
@@ -51,7 +52,6 @@ constexpr UINT kMsgRefreshConfig = WM_APP + 0x61;
 constexpr UINT kMsgFaviconsReady = WM_APP + 0x62;
 constexpr UINT kMsgHistoryLoaded = WM_APP + 0x63;
 constexpr UINT kDefaultDpi = 96;
-constexpr int kEditSearchId = 2001;
 constexpr int64_t kWindowsToUnixEpochSec = 11644473600LL;
 
 struct RecycleItem {
@@ -70,7 +70,6 @@ struct ActiveTabSnapshot {
 struct RbTheme {
   D2D1_COLOR_F bg{};
   D2D1_COLOR_F header_bg{};
-  D2D1_COLOR_F search_bg{};
   D2D1_COLOR_F border{};
   D2D1_COLOR_F divider{};
   D2D1_COLOR_F text{};
@@ -111,7 +110,6 @@ RbTheme ResolveTheme() {
   if (dark) {
     t.bg = ColorFromRgb(0x242528);
     t.header_bg = ColorFromRgb(0x2B2D31);
-    t.search_bg = ColorFromRgb(0x1E1F22);
     t.border = ColorFromRgb(0x42454A);
     t.divider = ColorFromRgb(0x35373C);
     t.text = ColorFromRgb(0xE8EAED);
@@ -125,7 +123,6 @@ RbTheme ResolveTheme() {
   } else {
     t.bg = ColorFromRgb(0xFFFFFF);
     t.header_bg = ColorFromRgb(0xF5F7FA);
-    t.search_bg = ColorFromRgb(0xFFFFFF);
     t.border = ColorFromRgb(0xD0D4DA);
     t.divider = ColorFromRgb(0xE8EAED);
     t.text = ColorFromRgb(0x202124);
@@ -270,12 +267,34 @@ bool IsNavigableUrl(std::wstring_view url) {
          url.starts_with(L"file:///") || url.starts_with(L"ftp://");
 }
 
-std::wstring ToLowerCopy(std::wstring_view s) {
-  std::wstring out(s);
-  for (wchar_t& c : out) {
-    c = static_cast<wchar_t>(::towlower(c));
+D2D1_COLOR_F PickBadgeColor(std::wstring_view key) {
+  static constexpr uint32_t kPalette[] = {
+      0x3B82F6, 0x10B981, 0x8B5CF6, 0xF59E0B,
+      0xEC4899, 0x06B6D4, 0x6366F1, 0xEF4444,
+  };
+  uint32_t hash = 2166136261u;
+  for (wchar_t ch : key) {
+    hash ^= static_cast<uint32_t>(ch);
+    hash *= 16777619u;
   }
-  return out;
+  return ColorFromRgb(kPalette[hash % 8]);
+}
+
+std::wstring ExtractBadgeInitial(std::wstring_view domain,
+                                 std::wstring_view title) {
+  std::wstring_view src = !domain.empty() ? domain : title;
+  for (wchar_t ch : src) {
+    if ((ch >= L'a' && ch <= L'z')) {
+      return std::wstring(1, static_cast<wchar_t>(ch - L'a' + L'A'));
+    }
+    if ((ch >= L'A' && ch <= L'Z') || (ch >= L'0' && ch <= L'9')) {
+      return std::wstring(1, ch);
+    }
+  }
+  if (!title.empty()) {
+    return std::wstring(title.substr(0, 1));
+  }
+  return L"W";
 }
 
 std::wstring FormatRelativeTime(int64_t ts_sec) {
@@ -624,9 +643,7 @@ std::optional<std::wstring> LookupUrlByTitleInHistory(
 struct RecycleManager {
   HWND coordinator_hwnd = nullptr;
   HWND popup_hwnd = nullptr;
-  HWND search_edit = nullptr;
   HWND owner_chrome = nullptr;
-  HBRUSH edit_bg_brush = nullptr;
 
   bool coord_registered = false;
   bool popup_registered = false;
@@ -641,7 +658,6 @@ struct RecycleManager {
 
   // Popup UI state
   int active_tab = 0;  // 0 = recycle bin, 1 = history
-  std::wstring filter_text;
   std::vector<RecycleItem> visible_items;
   int selected_index = 0;
   int hover_index = -1;
@@ -854,19 +870,12 @@ void RecordActiveTabBeforeClose(HWND root) {
 
 void RebuildVisibleList() {
   auto& mgr = GetMgr();
-  const std::wstring q = ToLowerCopy(mgr.filter_text);
   mgr.visible_items.clear();
   {
     std::lock_guard lock(mgr.data_mutex);
     const auto& src =
         (mgr.active_tab == 0) ? mgr.closed_items : mgr.history_items;
-    for (const auto& item : src) {
-      if (q.empty() ||
-          ToLowerCopy(item.title).find(q) != std::wstring::npos ||
-          ToLowerCopy(item.url).find(q) != std::wstring::npos) {
-        mgr.visible_items.push_back(item);
-      }
-    }
+    mgr.visible_items = src;
   }
   const int count = static_cast<int>(mgr.visible_items.size());
   if (count == 0) {
@@ -878,25 +887,32 @@ void RebuildVisibleList() {
 }
 
 struct PopupMetrics {
+  int font_sz = 13;
+  int sub_font_sz = 11;
   int header_h = 44;
-  int search_h = 38;
   int footer_h = 30;
-  int item_h = 46;
-  int list_top = 82;
+  int title_h = 21;
+  int sub_h = 17;
+  int item_h = 48;
+  int list_top = 44;
   int list_bottom = 530;
-  int list_h = 448;
+  int list_h = 486;
   int pad_x = 12;
 };
 
 PopupMetrics ComputeMetrics() {
   auto& mgr = GetMgr();
   PopupMetrics m;
-  m.header_h = ScalePx(44, mgr.dpi);
-  m.search_h = ScalePx(38, mgr.dpi);
-  m.footer_h = ScalePx(30, mgr.dpi);
-  m.item_h = ScalePx(46, mgr.dpi);
+  m.font_sz = std::clamp(config.GetRecycleBinFontSize(), 10, 24);
+  m.sub_font_sz = std::max(9, m.font_sz - 2);
+  m.header_h = ScalePx(std::max(44, m.font_sz + 30), mgr.dpi);
+  m.footer_h = ScalePx(std::max(30, m.font_sz + 17), mgr.dpi);
+  m.title_h = ScalePx(m.font_sz + 8, mgr.dpi);
+  m.sub_h = ScalePx(m.sub_font_sz + 6, mgr.dpi);
+  m.item_h =
+      std::max(ScalePx(44, mgr.dpi), ScalePx(10, mgr.dpi) + m.title_h + m.sub_h);
   m.pad_x = ScalePx(12, mgr.dpi);
-  m.list_top = m.header_h + m.search_h;
+  m.list_top = m.header_h;
   m.list_bottom = std::max(m.list_top + m.item_h, mgr.win_h - m.footer_h);
   m.list_h = m.list_bottom - m.list_top;
   return m;
@@ -933,11 +949,6 @@ void ClosePopup() {
     ::DestroyWindow(mgr.popup_hwnd);
   }
   mgr.popup_hwnd = nullptr;
-  mgr.search_edit = nullptr;
-  if (mgr.edit_bg_brush) {
-    ::DeleteObject(mgr.edit_bg_brush);
-    mgr.edit_bg_brush = nullptr;
-  }
   mgr.rt.Reset();
   mgr.bitmap_cache.clear();
 }
@@ -1083,9 +1094,9 @@ HeaderHitRects ComputeHeaderRects() {
   const auto m = ComputeMetrics();
   HeaderHitRects r;
   const int pad = m.pad_x;
-  const int tab_y = ScalePx(8, mgr.dpi);
-  const int tab_h = ScalePx(28, mgr.dpi);
-  const int tab0_w = ScalePx(104, mgr.dpi);
+  const int tab_h = ScalePx(std::max(28, m.font_sz + 15), mgr.dpi);
+  const int tab_y = (m.header_h - tab_h) / 2;
+  const int tab0_w = ScalePx(108, mgr.dpi);
   const int tab1_w = ScalePx(86, mgr.dpi);
   r.tab0 = RECT{pad, tab_y, pad + tab0_w, tab_y + tab_h};
   r.tab1 = RECT{r.tab0.right + ScalePx(6, mgr.dpi), tab_y,
@@ -1101,7 +1112,7 @@ HeaderHitRects ComputeHeaderRects() {
   r.restore_all = RECT{r.clear_btn.left - ScalePx(6, mgr.dpi) - res_w, tab_y,
                        r.clear_btn.left - ScalePx(6, mgr.dpi), tab_y + tab_h};
 
-  r.full_history = RECT{mgr.win_w - pad - ScalePx(106, mgr.dpi), m.list_bottom,
+  r.full_history = RECT{mgr.win_w - pad - ScalePx(116, mgr.dpi), m.list_bottom,
                         mgr.win_w - pad, mgr.win_h};
   return r;
 }
@@ -1164,7 +1175,6 @@ void PaintPopup() {
   mgr.rt->Clear(th.bg);
 
   ComPtr<ID2D1SolidColorBrush> header_brush;
-  ComPtr<ID2D1SolidColorBrush> search_brush;
   ComPtr<ID2D1SolidColorBrush> border_brush;
   ComPtr<ID2D1SolidColorBrush> divider_brush;
   ComPtr<ID2D1SolidColorBrush> text_brush;
@@ -1175,9 +1185,9 @@ void PaintPopup() {
   ComPtr<ID2D1SolidColorBrush> accent_soft_brush;
   ComPtr<ID2D1SolidColorBrush> danger_brush;
   ComPtr<ID2D1SolidColorBrush> scroll_brush;
+  ComPtr<ID2D1SolidColorBrush> white_brush;
 
   mgr.rt->CreateSolidColorBrush(th.header_bg, &header_brush);
-  mgr.rt->CreateSolidColorBrush(th.search_bg, &search_brush);
   mgr.rt->CreateSolidColorBrush(th.border, &border_brush);
   mgr.rt->CreateSolidColorBrush(th.divider, &divider_brush);
   mgr.rt->CreateSolidColorBrush(th.text, &text_brush);
@@ -1188,22 +1198,30 @@ void PaintPopup() {
   mgr.rt->CreateSolidColorBrush(th.accent_soft, &accent_soft_brush);
   mgr.rt->CreateSolidColorBrush(th.danger, &danger_brush);
   mgr.rt->CreateSolidColorBrush(th.scrollbar, &scroll_brush);
+  mgr.rt->CreateSolidColorBrush(ColorFromRgb(0xFFFFFF), &white_brush);
 
   ComPtr<IDWriteTextFormat> fmt_title;
   ComPtr<IDWriteTextFormat> fmt_sub;
   ComPtr<IDWriteTextFormat> fmt_tab;
+  ComPtr<IDWriteTextFormat> fmt_badge;
   mgr.dwrite_factory->CreateTextFormat(
       L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-      static_cast<float>(ScalePx(13, mgr.dpi)), L"", &fmt_title);
+      static_cast<float>(ScalePx(m.font_sz, mgr.dpi)), L"", &fmt_title);
   mgr.dwrite_factory->CreateTextFormat(
       L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-      static_cast<float>(ScalePx(11, mgr.dpi)), L"", &fmt_sub);
+      static_cast<float>(ScalePx(m.sub_font_sz, mgr.dpi)), L"", &fmt_sub);
   mgr.dwrite_factory->CreateTextFormat(
       L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
       DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
-      static_cast<float>(ScalePx(12, mgr.dpi)), L"", &fmt_tab);
+      static_cast<float>(ScalePx(std::clamp(m.font_sz - 1, 11, 16), mgr.dpi)),
+      L"", &fmt_tab);
+  mgr.dwrite_factory->CreateTextFormat(
+      L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_BOLD,
+      DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+      static_cast<float>(ScalePx(std::clamp(m.font_sz - 2, 10, 15), mgr.dpi)),
+      L"", &fmt_badge);
 
   if (fmt_title) {
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -1221,8 +1239,12 @@ void PaintPopup() {
     fmt_tab->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     fmt_tab->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
   }
+  if (fmt_badge) {
+    fmt_badge->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    fmt_badge->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+  }
 
-  // Header & Search background
+  // Header background
   mgr.rt->FillRectangle(
       D2D1::RectF(0, 0, static_cast<float>(w), static_cast<float>(m.list_top)),
       header_brush.Get());
@@ -1267,17 +1289,6 @@ void PaintPopup() {
   draw_pill(hr.close_btn, L"\u00d7", false, mgr.hover_btn == 5,
             muted_brush.Get());
 
-  // Search box frame
-  const float sx1 = static_cast<float>(m.pad_x);
-  const float sx2 = static_cast<float>(w) - static_cast<float>(m.pad_x);
-  const float sy1 = static_cast<float>(m.header_h + ScalePx(4, mgr.dpi));
-  const float sy2 = static_cast<float>(m.list_top - ScalePx(6, mgr.dpi));
-  const D2D1_ROUNDED_RECT search_rr = D2D1::RoundedRect(
-      D2D1::RectF(sx1, sy1, sx2, sy2), static_cast<float>(ScalePx(6, mgr.dpi)),
-      static_cast<float>(ScalePx(6, mgr.dpi)));
-  mgr.rt->FillRoundedRectangle(search_rr, search_brush.Get());
-  mgr.rt->DrawRoundedRectangle(search_rr, border_brush.Get(), 1.0f);
-
   mgr.rt->DrawLine(D2D1::Point2F(0, static_cast<float>(m.list_top)),
                    D2D1::Point2F(static_cast<float>(w),
                                  static_cast<float>(m.list_top)),
@@ -1295,7 +1306,7 @@ void PaintPopup() {
       const wchar_t* empty_msg =
           (mgr.active_tab == 0)
               ? L"\u6682\u65e0\u5df2\u5173\u95ed\u7684\u7f51\u9875\u8bb0\u5f55"
-              : L"\u672a\u627e\u5230\u5339\u914d\u7684\u6d4f\u89c8\u5386\u53f2";
+              : L"\u6682\u65e0\u6d4f\u89c8\u5386\u53f2\u8bb0\u5f55";
       mgr.rt->DrawTextW(
           empty_msg, static_cast<UINT32>(std::wcslen(empty_msg)),
           fmt_tab.Get(),
@@ -1307,8 +1318,9 @@ void PaintPopup() {
     const int first_idx = std::max(0, mgr.scroll_offset_px / m.item_h);
     const int last_idx = std::min(
         item_count - 1, (mgr.scroll_offset_px + m.list_h) / m.item_h + 1);
-    const int icon_sz = ScalePx(16, mgr.dpi);
-    const int time_w = ScalePx(88, mgr.dpi);
+    const int icon_sz = ScalePx(std::clamp(m.font_sz + 5, 16, 26), mgr.dpi);
+    const int time_w = ScalePx(std::max(84, m.font_sz * 6 + 10), mgr.dpi);
+    const int pad_y = std::max(0, (m.item_h - m.title_h - m.sub_h) / 2);
 
     for (int i = first_idx; i <= last_idx; ++i) {
       const int row_y = m.list_top + i * m.item_h - mgr.scroll_offset_px;
@@ -1325,9 +1337,11 @@ void PaintPopup() {
       }
 
       const auto& item = mgr.visible_items[i];
+      const std::wstring sub = ExtractDisplayDomain(item.url);
       const int icon_x = ScalePx(14, mgr.dpi);
       const int icon_y = row_y + (m.item_h - icon_sz) / 2;
       const auto fav = BookmarkModel::Instance().GetFavicon(item.url);
+      bool drew_bitmap = false;
       if (fav) {
         if (auto bmp = GetOrCreateBitmap(mgr.rt.Get(), fav.get())) {
           mgr.rt->DrawBitmap(
@@ -1336,35 +1350,53 @@ void PaintPopup() {
                           static_cast<float>(icon_y),
                           static_cast<float>(icon_x + icon_sz),
                           static_cast<float>(icon_y + icon_sz)));
+          drew_bitmap = true;
         }
-      } else {
-        const float cx = static_cast<float>(icon_x) + icon_sz * 0.5f;
-        const float cy = static_cast<float>(icon_y) + icon_sz * 0.5f;
-        const float rad = icon_sz * 0.4f;
-        mgr.rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), rad, rad),
-                            muted_brush.Get(), 1.2f);
+      }
+      if (!drew_bitmap) {
+        const D2D1_RECT_F icon_rc = D2D1::RectF(
+            static_cast<float>(icon_x), static_cast<float>(icon_y),
+            static_cast<float>(icon_x + icon_sz),
+            static_cast<float>(icon_y + icon_sz));
+        const float rad = static_cast<float>(ScalePx(4, mgr.dpi));
+        ComPtr<ID2D1SolidColorBrush> badge_brush;
+        mgr.rt->CreateSolidColorBrush(
+            PickBadgeColor(!sub.empty() ? std::wstring_view(sub)
+                                        : std::wstring_view(item.title)),
+            &badge_brush);
+        if (badge_brush) {
+          mgr.rt->FillRoundedRectangle(D2D1::RoundedRect(icon_rc, rad, rad),
+                                       badge_brush.Get());
+        }
+        if (fmt_badge && white_brush) {
+          const std::wstring initial = ExtractBadgeInitial(sub, item.title);
+          mgr.rt->DrawTextW(initial.c_str(),
+                            static_cast<UINT32>(initial.size()),
+                            fmt_badge.Get(), icon_rc, white_brush.Get());
+        }
       }
 
       const bool show_del =
           (mgr.active_tab == 0 && (i == mgr.hover_index || i == mgr.selected_index));
       const int right_pad =
           show_del ? ScalePx(44, mgr.dpi) : ScalePx(16, mgr.dpi);
-      const float text_left = static_cast<float>(icon_x + icon_sz + ScalePx(10, mgr.dpi));
+      const float text_left =
+          static_cast<float>(icon_x + icon_sz + ScalePx(10, mgr.dpi));
       const float text_right = static_cast<float>(w - right_pad - time_w);
 
       if (fmt_title && text_right > text_left) {
         const D2D1_RECT_F title_rc = D2D1::RectF(
-            text_left, static_cast<float>(row_y + ScalePx(5, mgr.dpi)),
-            text_right, static_cast<float>(row_y + ScalePx(24, mgr.dpi)));
+            text_left, static_cast<float>(row_y + pad_y),
+            text_right, static_cast<float>(row_y + pad_y + m.title_h));
         mgr.rt->DrawTextW(item.title.c_str(),
                           static_cast<UINT32>(item.title.size()),
                           fmt_title.Get(), title_rc, text_brush.Get());
       }
       if (fmt_sub && text_right > text_left) {
-        const std::wstring sub = ExtractDisplayDomain(item.url);
         const D2D1_RECT_F sub_rc = D2D1::RectF(
-            text_left, static_cast<float>(row_y + ScalePx(24, mgr.dpi)),
-            text_right, static_cast<float>(row_y + ScalePx(41, mgr.dpi)));
+            text_left, static_cast<float>(row_y + pad_y + m.title_h),
+            text_right,
+            static_cast<float>(row_y + pad_y + m.title_h + m.sub_h));
         mgr.rt->DrawTextW(sub.c_str(), static_cast<UINT32>(sub.size()),
                           fmt_sub.Get(), sub_rc, muted_brush.Get());
       }
@@ -1373,9 +1405,9 @@ void PaintPopup() {
       if (fmt_sub && !rel.empty()) {
         fmt_sub->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
         const D2D1_RECT_F time_rc = D2D1::RectF(
-            text_right, static_cast<float>(row_y + ScalePx(5, mgr.dpi)),
+            text_right, static_cast<float>(row_y + pad_y),
             static_cast<float>(w - right_pad),
-            static_cast<float>(row_y + m.item_h - ScalePx(5, mgr.dpi)));
+            static_cast<float>(row_y + m.item_h - pad_y));
         mgr.rt->DrawTextW(rel.c_str(), static_cast<UINT32>(rel.size()),
                           fmt_sub.Get(), time_rc, muted_brush.Get());
         fmt_sub->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -1472,61 +1504,6 @@ void PaintPopup() {
   }
 }
 
-LRESULT CALLBACK SearchEditSubclassProc(HWND hwnd,
-                                        UINT msg,
-                                        WPARAM wParam,
-                                        LPARAM lParam,
-                                        UINT_PTR uIdSubclass,
-                                        DWORD_PTR) {
-  auto& mgr = GetMgr();
-  if (msg == WM_KEYDOWN) {
-    if (wParam == VK_ESCAPE) {
-      ClosePopup();
-      return 0;
-    }
-    if (wParam == VK_UP) {
-      if (!mgr.visible_items.empty()) {
-        mgr.selected_index = std::max(0, mgr.selected_index - 1);
-        EnsureSelectedVisible();
-        ::InvalidateRect(mgr.popup_hwnd, nullptr, FALSE);
-      }
-      return 0;
-    }
-    if (wParam == VK_DOWN) {
-      if (!mgr.visible_items.empty()) {
-        mgr.selected_index =
-            std::min(static_cast<int>(mgr.visible_items.size()) - 1,
-                     mgr.selected_index + 1);
-        EnsureSelectedVisible();
-        ::InvalidateRect(mgr.popup_hwnd, nullptr, FALSE);
-      }
-      return 0;
-    }
-    if (wParam == VK_RETURN) {
-      ReopenItemAt(mgr.selected_index,
-                   (IsKeyPressed(VK_SHIFT) || IsKeyPressed(VK_CONTROL)));
-      return 0;
-    }
-    if (wParam == VK_TAB) {
-      mgr.active_tab = (mgr.active_tab == 0) ? 1 : 0;
-      mgr.selected_index = 0;
-      mgr.scroll_offset_px = 0;
-      RebuildVisibleList();
-      ::InvalidateRect(mgr.popup_hwnd, nullptr, FALSE);
-      return 0;
-    }
-    if (wParam == VK_DELETE &&
-        (mgr.filter_text.empty() || IsKeyPressed(VK_SHIFT))) {
-      DeleteClosedItemAt(mgr.selected_index);
-      return 0;
-    }
-  }
-  if (msg == WM_NCDESTROY) {
-    ::RemoveWindowSubclass(hwnd, SearchEditSubclassProc, uIdSubclass);
-  }
-  return ::DefSubclassProc(hwnd, msg, wParam, lParam);
-}
-
 LRESULT CALLBACK PopupWndProc(HWND hwnd,
                               UINT msg,
                               WPARAM wParam,
@@ -1542,30 +1519,44 @@ LRESULT CALLBACK PopupWndProc(HWND hwnd,
     }
     case WM_ERASEBKGND:
       return 1;
-    case WM_CTLCOLOREDIT: {
-      HDC hdc = reinterpret_cast<HDC>(wParam);
-      const RbTheme th = ResolveTheme();
-      const COLORREF bg_rgb =
-          th.is_dark ? RGB(0x1E, 0x1F, 0x22) : RGB(0xFF, 0xFF, 0xFF);
-      const COLORREF fg_rgb =
-          th.is_dark ? RGB(0xE8, 0xEA, 0xED) : RGB(0x20, 0x21, 0x24);
-      ::SetTextColor(hdc, fg_rgb);
-      ::SetBkColor(hdc, bg_rgb);
-      if (!mgr.edit_bg_brush) {
-        mgr.edit_bg_brush = ::CreateSolidBrush(bg_rgb);
+    case WM_KEYDOWN: {
+      if (wParam == VK_ESCAPE) {
+        ClosePopup();
+        return 0;
       }
-      return reinterpret_cast<LRESULT>(mgr.edit_bg_brush);
-    }
-    case WM_COMMAND: {
-      if (LOWORD(wParam) == kEditSearchId && HIWORD(wParam) == EN_CHANGE &&
-          mgr.search_edit) {
-        wchar_t buf[256]{};
-        ::GetWindowTextW(mgr.search_edit, buf, 256);
-        mgr.filter_text = buf;
+      if (wParam == VK_UP) {
+        if (!mgr.visible_items.empty()) {
+          mgr.selected_index = std::max(0, mgr.selected_index - 1);
+          EnsureSelectedVisible();
+          ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
+      if (wParam == VK_DOWN) {
+        if (!mgr.visible_items.empty()) {
+          mgr.selected_index =
+              std::min(static_cast<int>(mgr.visible_items.size()) - 1,
+                       mgr.selected_index + 1);
+          EnsureSelectedVisible();
+          ::InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+      }
+      if (wParam == VK_RETURN) {
+        ReopenItemAt(mgr.selected_index,
+                     (IsKeyPressed(VK_SHIFT) || IsKeyPressed(VK_CONTROL)));
+        return 0;
+      }
+      if (wParam == VK_TAB) {
+        mgr.active_tab = (mgr.active_tab == 0) ? 1 : 0;
         mgr.selected_index = 0;
         mgr.scroll_offset_px = 0;
         RebuildVisibleList();
         ::InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+      }
+      if (wParam == VK_DELETE) {
+        DeleteClosedItemAt(mgr.selected_index);
         return 0;
       }
       break;
@@ -1746,20 +1737,21 @@ void OpenRecycleBinPopup(HWND chrome_root) {
   mgr.win_w = ScalePx(config.GetRecycleBinWidth(), mgr.dpi);
   mgr.win_h = ScalePx(config.GetRecycleBinMaxHeight(), mgr.dpi);
   mgr.active_tab = 0;
-  mgr.filter_text.clear();
   mgr.selected_index = 0;
   mgr.hover_index = -1;
   mgr.hover_btn = 0;
   mgr.scroll_offset_px = 0;
 
   RECT owner_rc{};
-  ::GetWindowRect(chrome_root, &owner_rc);
-  RECT dwm_rc{};
-  if (SUCCEEDED(::DwmGetWindowAttribute(chrome_root,
-                                        DWMWA_EXTENDED_FRAME_BOUNDS, &dwm_rc,
-                                        sizeof(dwm_rc))) &&
-      !::IsRectEmpty(&dwm_rc)) {
-    owner_rc = dwm_rc;
+  if (!GetTopBarBaseFrameRect(chrome_root, &owner_rc)) {
+    ::GetWindowRect(chrome_root, &owner_rc);
+    RECT dwm_rc{};
+    if (SUCCEEDED(::DwmGetWindowAttribute(chrome_root,
+                                          DWMWA_EXTENDED_FRAME_BOUNDS, &dwm_rc,
+                                          sizeof(dwm_rc))) &&
+        !::IsRectEmpty(&dwm_rc)) {
+      owner_rc = dwm_rc;
+    }
   }
 
   HMONITOR mon = ::MonitorFromWindow(chrome_root, MONITOR_DEFAULTTONEAREST);
@@ -1785,32 +1777,13 @@ void OpenRecycleBinPopup(HWND chrome_root) {
   }
   ApplyDwmRoundCorners(mgr.popup_hwnd);
 
-  const auto m = ComputeMetrics();
-  const int edit_x = m.pad_x + ScalePx(10, mgr.dpi);
-  const int edit_y = m.header_h + ScalePx(10, mgr.dpi);
-  const int edit_w = std::max(80, mgr.win_w - m.pad_x * 2 - ScalePx(20, mgr.dpi));
-  const int edit_h = ScalePx(20, mgr.dpi);
-
-  mgr.search_edit = ::CreateWindowExW(
-      0, L"EDIT", L"", WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, edit_x, edit_y,
-      edit_w, edit_h, mgr.popup_hwnd,
-      reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEditSearchId)), hInstance,
-      nullptr);
-  if (mgr.search_edit) {
-    ::SendMessageW(
-        mgr.search_edit, EM_SETCUEBANNER, TRUE,
-        reinterpret_cast<LPARAM>(
-            L"\u641c\u7d22\u5df2\u5173\u95ed\u7f51\u9875\u6216\u6d4f\u89c8\u5386\u53f2..."));
-    ::SetWindowSubclass(mgr.search_edit, SearchEditSubclassProc, 1, 0);
-  }
-
   RebuildVisibleList();
+  const std::wstring profile_dir = BookmarkModel::Instance().GetProfileDir();
   BookmarkModel::Instance().RequestFaviconsAsync(mgr.popup_hwnd,
                                                  kMsgFaviconsReady);
 
   // Load browsing history asynchronously so switching to History tab is instant.
   HWND notify_hwnd = mgr.popup_hwnd;
-  const std::wstring profile_dir = BookmarkModel::Instance().GetProfileDir();
   std::thread([notify_hwnd, profile_dir]() {
     auto hist = LoadHistoryFromSqlite(profile_dir, 200);
     {
@@ -1825,9 +1798,7 @@ void OpenRecycleBinPopup(HWND chrome_root) {
 
   ::ShowWindow(mgr.popup_hwnd, SW_SHOW);
   ::SetForegroundWindow(mgr.popup_hwnd);
-  if (mgr.search_edit) {
-    ::SetFocus(mgr.search_edit);
-  }
+  ::SetFocus(mgr.popup_hwnd);
 }
 
 void ReloadHotkeyParsed() {
@@ -1966,6 +1937,9 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       break;
     case kMsgRefreshConfig:
       ReloadHotkeyParsed();
+      if (mgr.popup_hwnd && ::IsWindow(mgr.popup_hwnd)) {
+        ::InvalidateRect(mgr.popup_hwnd, nullptr, FALSE);
+      }
       return 0;
   }
   return ::DefWindowProcW(hwnd, msg, wParam, lParam);

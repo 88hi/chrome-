@@ -228,6 +228,9 @@ class Config {
   int GetRecycleBinMaxHeight() const {
     return recycle_bin_max_height_.load(std::memory_order_relaxed);
   }
+  int GetRecycleBinFontSize() const {
+    return recycle_bin_font_size_.load(std::memory_order_relaxed);
+  }
   bool IsRecycleBinReopenInBackground() const {
     return recycle_bin_reopen_in_bg_.load(std::memory_order_relaxed);
   }
@@ -340,6 +343,7 @@ class Config {
   std::atomic<int> recycle_bin_max_items_{100};
   std::atomic<int> recycle_bin_width_{520};
   std::atomic<int> recycle_bin_max_height_{560};
+  std::atomic<int> recycle_bin_font_size_{13};
   std::atomic<bool> recycle_bin_reopen_in_bg_{false};
   std::atomic<bool> recycle_bin_remove_after_reopen_{true};
 

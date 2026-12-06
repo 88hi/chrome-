@@ -819,6 +819,8 @@ struct BookmarkStore {
   std::mutex favicon_mutex;
   std::unordered_map<std::wstring, std::shared_ptr<const FaviconBitmap>>
       favicons;
+  std::unordered_map<std::wstring, std::shared_ptr<const FaviconBitmap>>
+      host_favicons;
   std::optional<FileStamp> favicons_stamp;
   std::atomic<bool> favicons_loading{false};
 };
@@ -2994,6 +2996,42 @@ std::shared_ptr<const std::vector<BookmarkNode>> BookmarkModel::GetRootItems()
   return store.root_items;
 }
 
+namespace {
+
+std::wstring ExtractUrlHostLower(std::wstring_view url, bool* is_root = nullptr) {
+  if (is_root) {
+    *is_root = false;
+  }
+  const size_t scheme = url.find(L"://");
+  if (scheme == std::wstring_view::npos) {
+    return {};
+  }
+  const size_t host_start = scheme + 3;
+  const size_t path_start = url.find_first_of(L"/?#", host_start);
+  std::wstring_view host_sv = (path_start == std::wstring_view::npos)
+                                  ? url.substr(host_start)
+                                  : url.substr(host_start, path_start - host_start);
+  if (host_sv.empty()) {
+    return {};
+  }
+  if (is_root) {
+    if (path_start == std::wstring_view::npos) {
+      *is_root = true;
+    } else if (url[path_start] == L'/' && path_start + 1 == url.size()) {
+      *is_root = true;
+    }
+  }
+  std::wstring host(host_sv);
+  for (wchar_t& ch : host) {
+    if (ch >= L'A' && ch <= L'Z') {
+      ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+  }
+  return host;
+}
+
+}  // namespace
+
 std::shared_ptr<const FaviconBitmap> BookmarkModel::GetFavicon(
     const std::wstring& url) const {
   if (url.empty()) {
@@ -3001,9 +3039,33 @@ std::shared_ptr<const FaviconBitmap> BookmarkModel::GetFavicon(
   }
   auto& store = GetStore();
   std::lock_guard lock(store.favicon_mutex);
-  auto it = store.favicons.find(url);
-  if (it != store.favicons.end()) {
+  if (auto it = store.favicons.find(url); it != store.favicons.end()) {
     return it->second;
+  }
+  if (url.back() == L'/') {
+    std::wstring no_slash = url.substr(0, url.size() - 1);
+    if (auto it = store.favicons.find(no_slash); it != store.favicons.end()) {
+      return it->second;
+    }
+  } else {
+    std::wstring with_slash = url + L'/';
+    if (auto it = store.favicons.find(with_slash); it != store.favicons.end()) {
+      return it->second;
+    }
+  }
+  const std::wstring host = ExtractUrlHostLower(url);
+  if (!host.empty()) {
+    if (auto it = store.host_favicons.find(host);
+        it != store.host_favicons.end()) {
+      return it->second;
+    }
+    const std::wstring alt_host = host.starts_with(L"www.")
+                                      ? host.substr(4)
+                                      : (L"www." + host);
+    if (auto it = store.host_favicons.find(alt_host);
+        it != store.host_favicons.end()) {
+      return it->second;
+    }
   }
   return nullptr;
 }
@@ -3027,7 +3089,7 @@ void BookmarkModel::RequestFaviconsAsync(HWND notify_hwnd, UINT notify_msg) {
 
   {
     std::lock_guard lock(store.favicon_mutex);
-    if (store.favicons_stamp == stamp) {
+    if (store.favicons_stamp == stamp && !store.host_favicons.empty()) {
       return;
     }
   }
@@ -3076,6 +3138,9 @@ void BookmarkModel::RequestFaviconsAsync(HWND notify_hwnd, UINT notify_msg) {
             stmt) {
           std::unordered_map<std::wstring, std::shared_ptr<const FaviconBitmap>>
               decoded_map;
+          std::unordered_map<std::wstring, std::shared_ptr<const FaviconBitmap>>
+              decoded_host_map;
+          std::unordered_map<std::wstring, bool> host_is_root;
           std::string last_url;
           int best_diff = 99999;
 
@@ -3100,7 +3165,18 @@ void BookmarkModel::RequestFaviconsAsync(HWND notify_hwnd, UINT notify_msg) {
                     static_cast<size_t>(blob_len))) {
               last_url = std::string(url_sv);
               best_diff = diff;
-              decoded_map[Utf8ToWide(url_sv)] = std::move(bmp);
+              const std::wstring wurl = Utf8ToWide(url_sv);
+              decoded_map[wurl] = bmp;
+
+              bool is_root = false;
+              const std::wstring host = ExtractUrlHostLower(wurl, &is_root);
+              if (!host.empty()) {
+                if (!decoded_host_map.contains(host) ||
+                    (is_root && !host_is_root[host])) {
+                  decoded_host_map[host] = bmp;
+                  host_is_root[host] = is_root;
+                }
+              }
             }
           }
           sqlite3_finalize(stmt);
@@ -3109,6 +3185,9 @@ void BookmarkModel::RequestFaviconsAsync(HWND notify_hwnd, UINT notify_msg) {
             std::lock_guard lock(s.favicon_mutex);
             for (auto& [k, v] : decoded_map) {
               s.favicons[k] = std::move(v);
+            }
+            for (auto& [k, v] : decoded_host_map) {
+              s.host_favicons[k] = std::move(v);
             }
             s.favicons_stamp = stamp;
           }

@@ -417,6 +417,8 @@ std::string BuildConfigJson() {
                   first);
   AppendJsonField(json, "max_height",
                   GetIniInt(L"recycle_bin", L"max_height", 560), first);
+  AppendJsonField(json, "font_size",
+                  GetIniInt(L"recycle_bin", L"font_size", 13), first);
   AppendJsonField(
       json, "reopen_in_background",
       GetIniInt(L"recycle_bin", L"reopen_in_background", 0) != 0, first);
@@ -696,6 +698,7 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"recycle_bin.max_items", L"recycle_bin", L"max_items", true, 10, 500},
     {"recycle_bin.width", L"recycle_bin", L"width", true, 360, 900},
     {"recycle_bin.max_height", L"recycle_bin", L"max_height", true, 260, 900},
+    {"recycle_bin.font_size", L"recycle_bin", L"font_size", true, 10, 24},
     {"recycle_bin.reopen_in_background", L"recycle_bin",
      L"reopen_in_background", true, 0, 1},
     {"recycle_bin.remove_after_reopen", L"recycle_bin", L"remove_after_reopen",
@@ -949,6 +952,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">最大保留条数 (max_items)</span><span class="d">最多记录的已关闭网页数量（10 - 500）</span></div><input type="number" id="recycle_bin.max_items" min="10" max="500" step="10"></div>
     <div class="row"><div class="label"><span class="t">弹窗宽度（像素）</span><span class="d">width（360 - 900）</span></div><input type="number" id="recycle_bin.width" min="360" max="900" step="20"></div>
     <div class="row"><div class="label"><span class="t">弹窗最大高度（像素）</span><span class="d">max_height（260 - 900）</span></div><input type="number" id="recycle_bin.max_height" min="260" max="900" step="20"></div>
+    <div class="row"><div class="label"><span class="t">列表文字大小（像素）</span><span class="d">font_size（10 - 24，保存即热生效）</span></div><input type="number" id="recycle_bin.font_size" min="10" max="24" step="1"></div>
     <div class="row"><div class="label"><span class="t">恢复时在后台打开 (reopen_in_background)</span><span class="d">勾选后不自动切换到恢复的标签页</span></div><input type="checkbox" id="recycle_bin.reopen_in_background"></div>
     <div class="row"><div class="label"><span class="t">恢复后从回收站移除 (remove_after_reopen)</span><span class="d">打开某条已关闭记录后将其从回收站列表中移除</span></div><input type="checkbox" id="recycle_bin.remove_after_reopen"></div>
   </section>
@@ -1009,7 +1013,8 @@ const fields = [
   'topbar.expand_on_tab_switch','topbar.expand_on_page_change','topbar.action_expand_ms',
   'topbar.preserve_bottom','topbar.show_toast','topbar.min_window_width','topbar.min_window_height',
   'recycle_bin.enabled','recycle_bin.hotkey','recycle_bin.max_items',
-  'recycle_bin.width','recycle_bin.max_height','recycle_bin.reopen_in_background','recycle_bin.remove_after_reopen',
+  'recycle_bin.width','recycle_bin.max_height','recycle_bin.font_size',
+  'recycle_bin.reopen_in_background','recycle_bin.remove_after_reopen',
   'proxy.enabled','proxy.server','proxy.bypass_list',
   'general.ui_scale','general.boss_key','general.translate_key','general.command_line',
   'general.data_dir','general.cache_dir','general.launch_on_startup',

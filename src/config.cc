@@ -303,6 +303,9 @@ void Config::ReloadRecycleBinConfig() {
   recycle_bin_max_height_.store(
       std::clamp(GetIniInt(L"recycle_bin", L"max_height", 560), 260, 900),
       std::memory_order_relaxed);
+  recycle_bin_font_size_.store(
+      std::clamp(GetIniInt(L"recycle_bin", L"font_size", 13), 10, 24),
+      std::memory_order_relaxed);
   recycle_bin_reopen_in_bg_.store(
       GetIniInt(L"recycle_bin", L"reopen_in_background", 0) != 0,
       std::memory_order_relaxed);
