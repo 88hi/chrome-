@@ -670,7 +670,7 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"topbar.floating_mode", L"topbar", L"floating_mode", true, 0, 1},
     {"topbar.trigger_height", L"topbar", L"trigger_height", true, 1, 40},
     {"topbar.hover_delay", L"topbar", L"hover_delay", true, 0, 1000},
-    {"topbar.collapse_delay", L"topbar", L"collapse_delay", true, 0, 3000},
+    {"topbar.collapse_delay", L"topbar", L"collapse_delay", true, 0, 6000000},
     {"topbar.animation_ms", L"topbar", L"animation_ms", true, 0, 1000},
     {"topbar.hover_keep_margin", L"topbar", L"hover_keep_margin", true, 0, 100},
     {"topbar.peek_height", L"topbar", L"peek_height", true, 0, 12},
@@ -688,8 +688,8 @@ constexpr AllowedIniKey kAllowedKeys[] = {
      1},
     {"topbar.expand_on_page_change", L"topbar", L"expand_on_page_change", true,
      0, 1},
-    {"topbar.action_expand_ms", L"topbar", L"action_expand_ms", true, 300,
-     5000},
+    {"topbar.action_expand_ms", L"topbar", L"action_expand_ms", true, 0,
+     6000000},
     {"topbar.preserve_bottom", L"topbar", L"preserve_bottom", true, 0, 1},
     {"topbar.show_toast", L"topbar", L"show_toast", true, 0, 1},
     {"topbar.min_window_width", L"topbar", L"min_window_width", true, 100,
@@ -928,7 +928,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     </div>
     <div class="row"><div class="label"><span class="t">顶部触发区高度 (trigger_height)</span><span class="d">鼠标距离顶边多少逻辑像素内触发（1 - 40）</span></div><input type="number" id="topbar.trigger_height" min="1" max="40"></div>
     <div class="row"><div class="label"><span class="t">悬停展开延迟 (hover_delay)</span><span class="d">进入触发区后等待展开的毫秒数（0 - 1000，防误触）</span></div><input type="number" id="topbar.hover_delay" min="0" max="1000" step="20"></div>
-    <div class="row"><div class="label"><span class="t">离开收起延迟 (collapse_delay)</span><span class="d">鼠标离开顶栏后等待收起的毫秒数（0 - 3000）</span></div><input type="number" id="topbar.collapse_delay" min="0" max="3000" step="50"></div>
+    <div class="row"><div class="label"><span class="t">离开收起延迟（秒）(collapse_delay)</span><span class="d">鼠标离开顶栏后等待收起的秒数（0 - 6000 秒，支持小数如 0.3）</span></div><input type="number" id="topbar.collapse_delay" min="0" max="6000" step="any"></div>
     <div class="row"><div class="label"><span class="t">动画时长 (animation_ms)</span><span class="d">展开与收起平滑动画时长（0 为无动画，0 - 1000）</span></div><input type="number" id="topbar.animation_ms" min="0" max="1000" step="20"></div>
     <div class="row"><div class="label"><span class="t">展开后下方缓冲距离 (hover_keep_margin)</span><span class="d">顶栏下方额外保留的悬停区域（0 - 100 像素）</span></div><input type="number" id="topbar.hover_keep_margin" min="0" max="100"></div>
     <div class="row"><div class="label"><span class="t">折叠保留露出高度 (peek_height)</span><span class="d">0 为完全隐藏，1 - 12 可在顶部留出细触发条</span></div><input type="number" id="topbar.peek_height" min="0" max="12"></div>
@@ -944,7 +944,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     </div>
     <div class="row"><div class="label"><span class="t">切换标签页时自动展开</span><span class="d">expand_on_tab_switch（Ctrl+Tab / 右键滚轮 / 切换或新建关闭标签）</span></div><input type="checkbox" id="topbar.expand_on_tab_switch"></div>
     <div class="row"><div class="label"><span class="t">换页面/跳转加载时自动展开</span><span class="d">expand_on_page_change（点击链接跳转、前进后退、刷新）</span></div><input type="checkbox" id="topbar.expand_on_page_change"></div>
-    <div class="row"><div class="label"><span class="t">动作触发后展开停留时长 (action_expand_ms)</span><span class="d">切标签/换页/滚到顶展开后停留毫秒数（300 - 5000）</span></div><input type="number" id="topbar.action_expand_ms" min="300" max="5000" step="100"></div>
+    <div class="row"><div class="label"><span class="t">动作触发后展开停留时长（秒）(action_expand_ms)</span><span class="d">切标签/换页/滚到顶展开后停留秒数（0 - 6000 秒，支持小数如 1.5）</span></div><input type="number" id="topbar.action_expand_ms" min="0" max="6000" step="any"></div>
     <div class="row"><div class="label"><span class="t">底部贴齐防遮挡 (preserve_bottom)</span><span class="d">展开时恢复窗口原高度，防止底部被 Windows 任务栏遮挡</span></div><input type="checkbox" id="topbar.preserve_bottom"></div>
     <div class="row"><div class="label"><span class="t">开启/关闭时显示屏幕提示 (show_toast)</span><span class="d">切换顶栏自动折叠状态时显示浮动提示</span></div><input type="checkbox" id="topbar.show_toast"></div>
     <div class="row"><div class="label"><span class="t">最小生效窗口宽度 (min_window_width)</span><span class="d">低于此宽度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_width" min="100" max="2000" step="20"></div>
@@ -1040,6 +1040,7 @@ const fields = [
   'general.launch_on_exit','general.ignore_policies',
   'general.suppress_false_upgrade_notification','general.win32k'
 ];
+const secFields = new Set(['topbar.collapse_delay', 'topbar.action_expand_ms']);
 async function loadConfig() {
   try {
     const res = await fetch('/api/config', {
@@ -1056,6 +1057,7 @@ async function loadConfig() {
       const el = $(f);
       if (!el || val === undefined) continue;
       if (el.type === 'checkbox') el.checked = !!val;
+      else if (secFields.has(f)) el.value = String(Number((Number(val) / 1000).toFixed(3)));
       else el.value = String(val);
     }
   } catch (e) {
@@ -1068,7 +1070,10 @@ async function saveConfig() {
     const el = $(f);
     if (!el) continue;
     if (el.type === 'checkbox') payload[f] = el.checked ? 1 : 0;
-    else if (el.type === 'number' || el.tagName === 'SELECT') payload[f] = parseInt(el.value, 10) || 0;
+    else if (secFields.has(f)) {
+      const sec = Math.max(0, Math.min(6000, parseFloat(el.value) || 0));
+      payload[f] = Math.round(sec * 1000);
+    } else if (el.type === 'number' || el.tagName === 'SELECT') payload[f] = parseInt(el.value, 10) || 0;
     else payload[f] = el.value.trim();
   }
   try {

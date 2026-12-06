@@ -225,7 +225,7 @@ void Config::ReloadTopBarConfig() {
       std::clamp(GetIniInt(L"topbar", L"hover_delay", 60), 0, 1000),
       std::memory_order_relaxed);
   topbar_collapse_delay_.store(
-      std::clamp(GetIniInt(L"topbar", L"collapse_delay", 300), 0, 3000),
+      std::clamp(GetIniInt(L"topbar", L"collapse_delay", 300), 0, 6000000),
       std::memory_order_relaxed);
   topbar_animation_ms_.store(
       std::clamp(GetIniInt(L"topbar", L"animation_ms", 120), 0, 1000),
@@ -264,7 +264,7 @@ void Config::ReloadTopBarConfig() {
       GetIniInt(L"topbar", L"expand_on_page_change", 1) != 0,
       std::memory_order_relaxed);
   topbar_action_expand_ms_.store(
-      std::clamp(GetIniInt(L"topbar", L"action_expand_ms", 1500), 300, 5000),
+      std::clamp(GetIniInt(L"topbar", L"action_expand_ms", 1500), 0, 6000000),
       std::memory_order_relaxed);
   topbar_preserve_bottom_.store(
       GetIniInt(L"topbar", L"preserve_bottom", 1) != 0,

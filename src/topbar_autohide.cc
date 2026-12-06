@@ -1274,8 +1274,15 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
         mgr.toggle_mods = 0;
         mgr.toggle_vk = 0;
       }
+      const ULONGLONG refresh_now = ::GetTickCount64();
+      const ULONGLONG max_expand_until =
+          refresh_now +
+          static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
       for (auto& [root, st] : mgr.states) {
         st->last_metrics_tick = 0;
+        if (st->force_expand_until > max_expand_until) {
+          st->force_expand_until = max_expand_until;
+        }
       }
       const bool cfg_enabled = config.IsTopBarAutoHide();
       if (!mgr.initialized_effective) {
