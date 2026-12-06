@@ -208,6 +208,7 @@ add_library(chrome_plus SHARED
   src/superdrag.cc
   src/tabbookmark.cc
   src/topbar_autohide.cc
+  src/ui_font.cc
   src/uia.cc
   src/update.cc
   src/upgradenotification.cc

@@ -26,6 +26,7 @@
 #include "superdrag.h"
 #include "tabbookmark.h"
 #include "topbar_autohide.h"
+#include "ui_font.h"
 #include "update.h"
 #include "upgradenotification.h"
 #include "utils.h"
@@ -50,6 +51,9 @@ void ChromePlus() {
 
   // Initialize key mapping and translate key
   KeyMapping();
+
+  // Tab bar and menu font scaling.
+  UiFont();
 
   // Enhancement of the address bar, tab, and bookmark.
   TabBookmark();

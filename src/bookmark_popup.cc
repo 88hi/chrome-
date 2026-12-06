@@ -346,7 +346,11 @@ bool HasNativePopupTitle(HWND hwnd, bool* out_has_hide_tag = nullptr) {
     return false;
   }
   const std::wstring_view sv(title, static_cast<size_t>(len));
-  if (sv.find(kNativePopupTitleTag) == std::wstring_view::npos) {
+  const bool is_cp_popup =
+      (sv.find(kNativePopupTitleTag) != std::wstring_view::npos) ||
+      (sv.find(L"#cp_popup") != std::wstring_view::npos) ||
+      (sv.find(L"chrome://bookmarks") != std::wstring_view::npos);
+  if (!is_cp_popup) {
     return false;
   }
   if (out_has_hide_tag) {
@@ -930,24 +934,20 @@ void ComputePopupGeometry(PopupWindow* win,
 
   const RECT work = GetWorkAreaAtPoint(anchor_pt);
   const int margin = ScalePx(8, win->dpi);
-  const int work_w = (work.right - work.left) - margin * 2;
-  const int work_h = (work.bottom - work.top) - margin * 2;
 
-  int max_h_px = std::min(ScalePx(logical_max_h, win->dpi), work_h);
-  bool open_upward = false;
+  const RECT center_ref =
+      (win->level == 0 && GetManager().chrome_root)
+          ? ComputeCenteredNativePopupRect(GetManager().chrome_root)
+          : work;
+  const RECT eff_work =
+      (win->level == 0 && GetManager().chrome_root)
+          ? GetWorkAreaAtPoint(POINT{(center_ref.left + center_ref.right) / 2,
+                                     (center_ref.top + center_ref.bottom) / 2})
+          : work;
+  const int eff_work_w = (eff_work.right - eff_work.left) - margin * 2;
+  const int eff_work_h = (eff_work.bottom - eff_work.top) - margin * 2;
 
-  if (win->level == 0) {
-    const int below_space = work.bottom - anchor_pt.y - margin;
-    const int above_space = anchor_pt.y - work.top - margin;
-    if (below_space >= ScalePx(240, win->dpi) || below_space >= above_space) {
-      max_h_px =
-          std::min(max_h_px, std::max(below_space, ScalePx(160, win->dpi)));
-    } else {
-      open_upward = true;
-      max_h_px =
-          std::min(max_h_px, std::max(above_space, ScalePx(160, win->dpi)));
-    }
-  }
+  int max_h_px = std::min(ScalePx(logical_max_h, win->dpi), eff_work_h);
 
   const int min_inner_h = win->item_height;
   const int avail_inner_h = std::max(min_inner_h, max_h_px - win->pad_y * 2);
@@ -957,8 +957,8 @@ void ComputePopupGeometry(PopupWindow* win,
 
   const int visible_rows = std::min(item_count, win->rows_per_col);
   const int total_w = win->pad_x * 2 + win->col_count * win->col_width;
-  if (total_w > work_w && work_w > win->col_width) {
-    win->width = work_w;
+  if (total_w > eff_work_w && eff_work_w > win->col_width) {
+    win->width = eff_work_w;
     win->scrollbar_h = ScalePx(10, win->dpi);
     win->max_scroll_x = total_w - win->width;
     win->scroll_x = std::clamp(win->scroll_x, 0, win->max_scroll_x);
@@ -989,20 +989,19 @@ void ComputePopupGeometry(PopupWindow* win,
   int x = anchor_pt.x;
   int y = anchor_pt.y;
   if (win->level == 0) {
-    if (open_upward) {
-      y = anchor_pt.y - win->height;
+    x = (center_ref.left + center_ref.right - win->width) / 2;
+    y = (center_ref.top + center_ref.bottom - win->height) / 2;
+    if (x + win->width > eff_work.right - margin) {
+      x = eff_work.right - margin - win->width;
     }
-    if (x + win->width > work.right - margin) {
-      x = work.right - margin - win->width;
+    if (x < eff_work.left + margin) {
+      x = eff_work.left + margin;
     }
-    if (x < work.left + margin) {
-      x = work.left + margin;
+    if (y + win->height > eff_work.bottom - margin) {
+      y = eff_work.bottom - margin - win->height;
     }
-    if (y + win->height > work.bottom - margin) {
-      y = work.bottom - margin - win->height;
-    }
-    if (y < work.top + margin) {
-      y = work.top + margin;
+    if (y < eff_work.top + margin) {
+      y = eff_work.top + margin;
     }
   } else {
     if (align_to_parent_right) {
@@ -2885,6 +2884,9 @@ void CloseAllBookmarkPopups() {
 
 bool IsBookmarkPopupOpen() {
   const auto& nst = GetNativePopup();
+  if (nst.launch_pending && ::GetTickCount64() - nst.launch_tick < 4500) {
+    return true;
+  }
   if (nst.popup_hwnd && ::IsWindow(nst.popup_hwnd) &&
       ::IsWindowVisible(nst.popup_hwnd)) {
     return true;

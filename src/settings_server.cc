@@ -27,6 +27,7 @@
 #include "pakpatch.h"
 #include "recycle_bin.h"
 #include "topbar_autohide.h"
+#include "ui_font.h"
 #include "utils.h"
 #include "version.h"
 
@@ -287,6 +288,8 @@ std::string BuildConfigJson() {
   AppendJsonField(json, "ui_scale",
                   WideToUtf8(GetIniString(L"general", L"ui_scale", L"")),
                   first);
+  AppendJsonField(json, "ui_font_scale",
+                  GetIniInt(L"general", L"ui_font_scale", 100), first);
   json += "},";
 
   // [bookmarks]
@@ -636,6 +639,7 @@ constexpr AllowedIniKey kAllowedKeys[] = {
      L"suppress_false_upgrade_notification", true, 0, 1},
     {"general.win32k", L"general", L"win32k", true, 0, 1},
     {"general.ui_scale", L"general", L"ui_scale"},
+    {"general.ui_font_scale", L"general", L"ui_font_scale", true, 75, 180},
     // bookmarks
     {"bookmarks.enabled", L"bookmarks", L"enabled", true, 0, 1},
     {"bookmarks.hotkey", L"bookmarks", L"hotkey"},
@@ -763,9 +767,11 @@ bool ApplyFlatConfigJson(std::string_view body) {
     Config::Instance().ReloadBookmarksConfig();
     Config::Instance().ReloadTopBarConfig();
     Config::Instance().ReloadRecycleBinConfig();
+    Config::Instance().ReloadUiFontConfig();
     RefreshBookmarkButtons();
     RefreshTopBarAutoHide();
     RefreshRecycleBin();
+    RefreshUiFont();
   }
   return any_written;
 }
@@ -958,16 +964,29 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
   </section>
 
   <section class="card">
-    <div class="card-title">常规与启动 [general] <span class="sub">修改后需重启 Chrome 生效</span></div>
+    <div class="card-title">常规与启动 [general] <span class="sub">修改后部分项目需重启 Chrome 生效</span></div>
     <div class="row col">
-      <div class="label"><span class="t">紧凑顶栏 / 界面缩放 (ui_scale)</span><span class="d">压缩标签栏与地址栏高度（自动附加 --top-chrome-touch-ui=disabled 与 --force-device-scale-factor）。留空跟随系统 DPI；若网页变小，可在 Chrome 外观设置里将“页面缩放”调为 110%～125%</span></div>
-      <input type="text" id="general.ui_scale" placeholder="留空默认，例如 0.85 或 0.9">
+      <div class="label"><span class="t">标签栏与菜单文字大小 (ui_font_scale，百分比 %)</span><span class="d">独立调整 Chrome 标签栏、右键菜单与“⋮”设置菜单文字大小（75 - 180，默认 100；不影响网页排版，保存后部分界面即时刷新、重启完全生效）</span></div>
+      <input type="number" id="general.ui_font_scale" min="75" max="180" step="5" placeholder="默认 100">
+      <div class="presets">
+        <button type="button" class="preset" data-fontscale="90">较小 (90%)</button>
+        <button type="button" class="preset" data-fontscale="100">默认 (100%)</button>
+        <button type="button" class="preset" data-fontscale="115">偏大 (115%)</button>
+        <button type="button" class="preset" data-fontscale="125">大号 (125%)</button>
+        <button type="button" class="preset" data-fontscale="140">特大 (140%)</button>
+      </div>
+    </div>
+    <div class="row col">
+      <div class="label"><span class="t">顶栏与界面整体缩放 (ui_scale)</span><span class="d">缩放标签栏、地址栏与整个浏览器界面（自动附加 --top-chrome-touch-ui=disabled 与 --force-device-scale-factor；修改后需重启 Chrome）</span></div>
+      <input type="text" id="general.ui_scale" placeholder="留空默认，例如 0.9 或 1.15">
       <div class="presets">
         <button type="button" class="preset" data-scale="">默认（跟随系统）</button>
-        <button type="button" class="preset" data-scale="0.9">紧凑 (0.9)</button>
-        <button type="button" class="preset" data-scale="0.85">更紧凑 (0.85)</button>
-        <button type="button" class="preset" data-scale="0.8">超紧凑 (0.8)</button>
-        <button type="button" class="preset" data-scale="1.0">1.0（覆盖系统高缩放）</button>
+        <button type="button" class="preset" data-scale="0.85">紧凑 (0.85)</button>
+        <button type="button" class="preset" data-scale="0.9">微紧凑 (0.9)</button>
+        <button type="button" class="preset" data-scale="1.0">1.0（标准）</button>
+        <button type="button" class="preset" data-scale="1.1">放大 (1.1)</button>
+        <button type="button" class="preset" data-scale="1.2">大号 (1.2)</button>
+        <button type="button" class="preset" data-scale="1.25">超大 (1.25)</button>
       </div>
     </div>
     <div class="row"><div class="label"><span class="t">老板键 (boss_key)</span><span class="d">点击输入框后直接按下组合键录制，如 Ctrl+Alt+B</span></div><div class="hotkey-wrap"><input type="text" id="general.boss_key" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="general.boss_key">清空</button></div></div>
@@ -1016,7 +1035,7 @@ const fields = [
   'recycle_bin.width','recycle_bin.max_height','recycle_bin.font_size',
   'recycle_bin.reopen_in_background','recycle_bin.remove_after_reopen',
   'proxy.enabled','proxy.server','proxy.bypass_list',
-  'general.ui_scale','general.boss_key','general.translate_key','general.command_line',
+  'general.ui_font_scale','general.ui_scale','general.boss_key','general.translate_key','general.command_line',
   'general.data_dir','general.cache_dir','general.launch_on_startup',
   'general.launch_on_exit','general.ignore_policies',
   'general.suppress_false_upgrade_notification','general.win32k'
@@ -1071,6 +1090,8 @@ document.querySelectorAll('.preset').forEach(btn => {
     if (btn.dataset.proxy !== undefined) {
       $('proxy.server').value = btn.dataset.proxy;
       $('proxy.enabled').checked = true;
+    } else if (btn.dataset.fontscale !== undefined) {
+      $('general.ui_font_scale').value = btn.dataset.fontscale;
     } else if (btn.dataset.scale !== undefined) {
       $('general.ui_scale').value = btn.dataset.scale;
     } else if (btn.dataset.bmoffset === 'right') {

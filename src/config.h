@@ -15,6 +15,7 @@ class Config {
   void ReloadBookmarksConfig();
   void ReloadTopBarConfig();
   void ReloadRecycleBinConfig();
+  void ReloadUiFontConfig();
   void UpdateBookmarkPopupSize(int column_width, int max_height);
   void UpdateBookmarkButtonOffset(int offset_x, int offset_y);
 
@@ -37,6 +38,9 @@ class Config {
   }
   bool IsManagedUpdates() const { return managed_updates_; }
   const std::wstring& GetUiScale() const { return ui_scale_; }
+  int GetUiFontScale() const {
+    return ui_font_scale_.load(std::memory_order_relaxed);
+  }
 
   // proxy
   bool IsProxyEnabled() const { return proxy_enabled_; }
@@ -268,6 +272,7 @@ class Config {
   bool suppress_false_upgrade_notification_;
   bool managed_updates_;
   std::wstring ui_scale_;
+  std::atomic<int> ui_font_scale_{100};
 
   // proxy
   bool proxy_enabled_;

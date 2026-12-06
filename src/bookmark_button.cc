@@ -344,8 +344,10 @@ void TriggerPopupForWindow(HWND chrome_root, HWND btn_hwnd) {
     anchor = POINT{bar->rect.left, bar->rect.bottom + 2};
   } else {
     RECT rc{};
-    ::GetWindowRect(chrome_root, &rc);
-    anchor = POINT{rc.left + 12, rc.top + 76};
+    if (GetTopBarBaseFrameRect(chrome_root, &rc) ||
+        ::GetWindowRect(chrome_root, &rc)) {
+      anchor = POINT{rc.left + 12, rc.top + 76};
+    }
   }
   ToggleBookmarkPopup(chrome_root, anchor, btn_hwnd);
 }

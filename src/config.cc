@@ -85,6 +85,7 @@ void Config::LoadConfig() {
       GetIniInt(L"general", L"suppress_false_upgrade_notification", 0) != 0;
   managed_updates_ = GetIniInt(L"general", L"managed_updates", 0) != 0;
   ui_scale_ = GetIniString(L"general", L"ui_scale", L"");
+  ReloadUiFontConfig();
 
   // proxy
   proxy_enabled_ = GetIniInt(L"proxy", L"enabled", 0) != 0;
@@ -323,6 +324,12 @@ void Config::ReloadRecycleBinConfig() {
 std::wstring Config::GetRecycleBinHotkey() const {
   std::shared_lock lock(g_recycle_bin_hotkey_mutex);
   return recycle_bin_hotkey_;
+}
+
+void Config::ReloadUiFontConfig() {
+  ui_font_scale_.store(
+      std::clamp(GetIniInt(L"general", L"ui_font_scale", 100), 75, 180),
+      std::memory_order_relaxed);
 }
 
 std::wstring Config::GetBookmarksFontFamily() const {
