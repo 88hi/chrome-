@@ -114,6 +114,9 @@ class BookmarkModel {
   // Returns diagnostic status when root items are empty.
   std::wstring GetDiagnosticInfo() const;
 
+  // Returns the active Chrome profile directory (e.g., ...\User Data\Default).
+  std::wstring GetProfileDir() const;
+
  private:
   BookmarkModel() = default;
   ~BookmarkModel() = default;

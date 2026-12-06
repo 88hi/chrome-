@@ -21,6 +21,7 @@
 #include "pakpatch.h"
 #include "policies.h"
 #include "portable.h"
+#include "recycle_bin.h"
 #include "settings_server.h"
 #include "superdrag.h"
 #include "tabbookmark.h"
@@ -58,6 +59,9 @@ void ChromePlus() {
 
   // Top-left bookmark trigger button and multi-column bookmark popup.
   BookmarkButton();
+
+  // 360-style webpage recycle bin & closed tab history popup.
+  RecycleBin();
 
   // Auto-collapse top bar (tab strip + toolbar) and expand on hover.
   TopBarAutoHide();

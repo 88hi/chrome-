@@ -6,8 +6,11 @@
 #include <windows.h>
 
 #include <commctrl.h>
+#include <d2d1.h>
 #include <dwmapi.h>
+#include <dwrite.h>
 #include <windowsx.h>
+#include <wrl/client.h>
 
 #include <algorithm>
 #include <cmath>
@@ -21,15 +24,23 @@
 #include "bookmark_popup.h"
 #include "config.h"
 #include "inputhook.h"
+#include "recycle_bin.h"
 #include "uia.h"
 #include "utils.h"
 
 namespace {
 
+using Microsoft::WRL::ComPtr;
+
 constexpr wchar_t kCoordinatorClassName[] = L"ChromePlusTopBarCoordinator";
-constexpr UINT_PTR kTimerId = 0x54424148;  // 'TBAH'
+constexpr wchar_t kToastClassName[] = L"ChromePlusTopBarToast";
+constexpr UINT_PTR kTimerId = 0x54424148;       // 'TBAH'
+constexpr UINT_PTR kToastTimerId = 0x54425453;  // 'TBTS'
 constexpr UINT kIdleIntervalMs = 100;
 constexpr UINT kFastIntervalMs = 15;
+constexpr UINT kToastTickMs = 30;
+constexpr ULONGLONG kToastHoldMs = 1350;
+constexpr ULONGLONG kToastFadeMs = 280;
 constexpr UINT kMsgRefresh = WM_APP + 0x51;
 constexpr UINT kMsgMousePing = WM_APP + 0x52;
 constexpr UINT_PTR kSubclassId = 0x54425343;  // 'TBSC'
@@ -74,6 +85,26 @@ bool GetFrameRect(HWND hwnd, RECT* out_win_rc, RECT* out_frame_rc) {
     *out_frame_rc = dwm_rc;
   }
   return true;
+}
+
+bool GetClientScreenRect(HWND hwnd, RECT* out_client_screen_rc) {
+  RECT rc{};
+  if (!::GetClientRect(hwnd, &rc) || ::IsRectEmpty(&rc)) {
+    return false;
+  }
+  POINT tl{rc.left, rc.top};
+  POINT br{rc.right, rc.bottom};
+  if (!::ClientToScreen(hwnd, &tl) || !::ClientToScreen(hwnd, &br)) {
+    return false;
+  }
+  *out_client_screen_rc = RECT{tl.x, tl.y, br.x, br.y};
+  return !::IsRectEmpty(out_client_screen_rc);
+}
+
+bool HasUpperMonitor(const RECT& work_rc) {
+  const LONG mid_x = (work_rc.left + work_rc.right) / 2;
+  return ::MonitorFromPoint(POINT{mid_x, work_rc.top - 10},
+                            MONITOR_DEFAULTTONULL) != nullptr;
 }
 
 bool GetMonitorWorkRect(HWND hwnd, RECT* out_work_rc) {
@@ -137,18 +168,238 @@ struct WindowState {
 
 struct TopBarManager {
   HWND coordinator_hwnd = nullptr;
+  HWND toast_hwnd = nullptr;
   HWINEVENTHOOK win_event_hook = nullptr;
   std::unordered_map<HWND, std::unique_ptr<WindowState>> states;
   UINT current_timer_ms = 0;
   bool class_registered = false;
+  bool toast_class_registered = false;
   bool runtime_enabled = true;
+  bool last_effective_enabled = true;
+  bool initialized_effective = false;
   UINT toggle_vk = 0;
   UINT toggle_mods = 0;
+
+  ComPtr<ID2D1Factory> d2d_factory;
+  ComPtr<IDWriteFactory> dwrite_factory;
+  bool toast_enabled_state = true;
+  std::wstring toast_text;
+  ULONGLONG toast_start_tick = 0;
+  UINT toast_dpi = kDefaultDpi;
+  int toast_w = 0;
+  int toast_h = 0;
 };
 
 TopBarManager& GetMgr() {
   static TopBarManager mgr;
   return mgr;
+}
+
+bool IsSystemDarkTheme() {
+  DWORD value = 1;
+  DWORD size = sizeof(value);
+  if (::RegGetValueW(
+          HKEY_CURRENT_USER,
+          L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+          L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &value,
+          &size) == ERROR_SUCCESS) {
+    return value == 0;
+  }
+  return false;
+}
+
+void PaintToastWindow(BYTE alpha) {
+  auto& mgr = GetMgr();
+  if (!mgr.toast_hwnd || mgr.toast_w <= 0 || mgr.toast_h <= 0) {
+    return;
+  }
+  if (!mgr.d2d_factory) {
+    if (FAILED(::D2D1CreateFactory(
+            D2D1_FACTORY_TYPE_SINGLE_THREADED,
+            mgr.d2d_factory.ReleaseAndGetAddressOf()))) {
+      return;
+    }
+  }
+  if (!mgr.dwrite_factory) {
+    if (FAILED(::DWriteCreateFactory(
+            DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+            reinterpret_cast<IUnknown**>(
+                mgr.dwrite_factory.ReleaseAndGetAddressOf())))) {
+      return;
+    }
+  }
+
+  const int w = mgr.toast_w;
+  const int h = mgr.toast_h;
+  BITMAPINFO bmi{};
+  bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+  bmi.bmiHeader.biWidth = w;
+  bmi.bmiHeader.biHeight = -h;
+  bmi.bmiHeader.biPlanes = 1;
+  bmi.bmiHeader.biBitCount = 32;
+  bmi.bmiHeader.biCompression = BI_RGB;
+
+  void* bits = nullptr;
+  HDC screen_dc = ::GetDC(nullptr);
+  HDC mem_dc = ::CreateCompatibleDC(screen_dc);
+  HBITMAP dib =
+      ::CreateDIBSection(screen_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+  if (!mem_dc || !dib) {
+    if (dib) ::DeleteObject(dib);
+    if (mem_dc) ::DeleteDC(mem_dc);
+    ::ReleaseDC(nullptr, screen_dc);
+    return;
+  }
+  HGDIOBJ old_bmp = ::SelectObject(mem_dc, dib);
+
+  const D2D1_RENDER_TARGET_PROPERTIES props = D2D1::RenderTargetProperties(
+      D2D1_RENDER_TARGET_TYPE_DEFAULT,
+      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                        D2D1_ALPHA_MODE_PREMULTIPLIED),
+      96.0f, 96.0f);
+  ComPtr<ID2D1DCRenderTarget> rt;
+  if (SUCCEEDED(mgr.d2d_factory->CreateDCRenderTarget(&props, &rt))) {
+    RECT rc{0, 0, w, h};
+    if (SUCCEEDED(rt->BindDC(mem_dc, &rc))) {
+      rt->BeginDraw();
+      rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+
+      const bool dark = IsSystemDarkTheme();
+      const float r = static_cast<float>(h) * 0.5f;
+      const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(
+          D2D1::RectF(1.0f, 1.0f, static_cast<float>(w) - 1.0f,
+                      static_cast<float>(h) - 1.0f),
+          r - 1.0f, r - 1.0f);
+
+      ComPtr<ID2D1SolidColorBrush> bg_brush;
+      ComPtr<ID2D1SolidColorBrush> border_brush;
+      ComPtr<ID2D1SolidColorBrush> dot_brush;
+      ComPtr<ID2D1SolidColorBrush> text_brush;
+
+      rt->CreateSolidColorBrush(
+          dark ? D2D1::ColorF(0.14f, 0.15f, 0.17f, 0.94f)
+               : D2D1::ColorF(0.98f, 0.98f, 0.99f, 0.96f),
+          &bg_brush);
+      rt->CreateSolidColorBrush(
+          dark ? D2D1::ColorF(0.32f, 0.34f, 0.38f, 0.90f)
+               : D2D1::ColorF(0.78f, 0.80f, 0.84f, 0.95f),
+          &border_brush);
+      rt->CreateSolidColorBrush(
+          mgr.toast_enabled_state
+              ? D2D1::ColorF(0.20f, 0.66f, 0.33f, 1.0f)
+              : D2D1::ColorF(0.56f, 0.58f, 0.62f, 1.0f),
+          &dot_brush);
+      rt->CreateSolidColorBrush(
+          dark ? D2D1::ColorF(0.93f, 0.94f, 0.96f, 1.0f)
+               : D2D1::ColorF(0.13f, 0.14f, 0.16f, 1.0f),
+          &text_brush);
+
+      if (bg_brush) rt->FillRoundedRectangle(pill, bg_brush.Get());
+      if (border_brush) rt->DrawRoundedRectangle(pill, border_brush.Get(), 1.0f);
+
+      const float pad_x = static_cast<float>(ScalePx(14, mgr.toast_dpi));
+      const float dot_r = static_cast<float>(ScalePx(5, mgr.toast_dpi));
+      const float cy = static_cast<float>(h) * 0.5f;
+      if (dot_brush) {
+        rt->FillEllipse(
+            D2D1::Ellipse(D2D1::Point2F(pad_x + dot_r, cy), dot_r, dot_r),
+            dot_brush.Get());
+      }
+
+      ComPtr<IDWriteTextFormat> fmt;
+      const float font_px = static_cast<float>(ScalePx(13, mgr.toast_dpi));
+      if (SUCCEEDED(mgr.dwrite_factory->CreateTextFormat(
+              L"Microsoft YaHei UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_px,
+              L"", &fmt))) {
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const float text_left =
+            pad_x + dot_r * 2.0f + static_cast<float>(ScalePx(8, mgr.toast_dpi));
+        const D2D1_RECT_F text_rc =
+            D2D1::RectF(text_left, 0.0f, static_cast<float>(w) - pad_x,
+                        static_cast<float>(h));
+        if (text_brush) {
+          rt->DrawTextW(mgr.toast_text.c_str(),
+                        static_cast<UINT32>(mgr.toast_text.size()), fmt.Get(),
+                        text_rc, text_brush.Get());
+        }
+      }
+
+      rt->EndDraw();
+    }
+  }
+
+  POINT src_pt{0, 0};
+  SIZE wnd_sz{w, h};
+  BLENDFUNCTION blend{AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+  ::UpdateLayeredWindow(mgr.toast_hwnd, screen_dc, nullptr, &wnd_sz, mem_dc,
+                        &src_pt, 0, &blend, ULW_ALPHA);
+
+  ::SelectObject(mem_dc, old_bmp);
+  ::DeleteObject(dib);
+  ::DeleteDC(mem_dc);
+  ::ReleaseDC(nullptr, screen_dc);
+}
+
+void ShowTopBarToggleToast(bool enabled) {
+  if (!config.IsTopBarShowToast()) {
+    return;
+  }
+  auto& mgr = GetMgr();
+  if (!mgr.toast_class_registered) {
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.lpfnWndProc = ::DefWindowProcW;
+    wc.hInstance = hInstance;
+    wc.lpszClassName = kToastClassName;
+    ::RegisterClassExW(&wc);
+    mgr.toast_class_registered = true;
+  }
+  if (!mgr.toast_hwnd) {
+    mgr.toast_hwnd = ::CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+            WS_EX_TRANSPARENT | WS_EX_TOPMOST,
+        kToastClassName, nullptr, WS_POPUP, 0, 0, 10, 10, nullptr, nullptr,
+        hInstance, nullptr);
+  }
+  if (!mgr.toast_hwnd || !mgr.coordinator_hwnd) {
+    return;
+  }
+
+  HWND fg = ::GetForegroundWindow();
+  HWND root = fg ? ::GetAncestor(fg, GA_ROOT) : nullptr;
+  if (!root || !IsChromeWindow(root)) {
+    if (!mgr.states.empty()) {
+      root = mgr.states.begin()->first;
+    }
+  }
+
+  RECT anchor_rc{};
+  if (root && ::IsWindow(root)) {
+    mgr.toast_dpi = GetDpiSafe(root);
+    RECT dummy{};
+    GetFrameRect(root, &dummy, &anchor_rc);
+  } else {
+    mgr.toast_dpi = kDefaultDpi;
+    ::SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor_rc, 0);
+  }
+
+  mgr.toast_enabled_state = enabled;
+  mgr.toast_text =
+      enabled ? L"\u9876\u680f\u81ea\u52a8\u6298\u53e0\uff1a\u5df2\u5f00\u542f"
+              : L"\u9876\u680f\u81ea\u52a8\u6298\u53e0\uff1a\u5df2\u5173\u95ed";
+  mgr.toast_w = ScalePx(216, mgr.toast_dpi);
+  mgr.toast_h = ScalePx(36, mgr.toast_dpi);
+  mgr.toast_start_tick = ::GetTickCount64();
+
+  const int x =
+      (anchor_rc.left + anchor_rc.right - mgr.toast_w) / 2;
+  const int y = anchor_rc.top + ScalePx(enabled ? 20 : 92, mgr.toast_dpi);
+
+  ::SetWindowPos(mgr.toast_hwnd, HWND_TOPMOST, x, y, mgr.toast_w, mgr.toast_h,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+  PaintToastWindow(255);
+  ::SetTimer(mgr.coordinator_hwnd, kToastTimerId, kToastTickMs, nullptr);
 }
 
 void UpdateTimerInterval(UINT interval_ms) {
@@ -389,6 +640,8 @@ BOOL CALLBACK EnumOwnedPopupProc(HWND hwnd, LPARAM lParam) {
   const std::wstring_view cls_view(cls, cls_len > 0 ? cls_len : 0);
   if (cls_view == L"ChromePlusBookmarkButton" ||
       cls_view == L"ChromePlusBookmarkPopup" ||
+      cls_view == L"ChromePlusRecycleBinPopup" ||
+      cls_view == L"ChromePlusTopBarToast" ||
       cls_view == L"tooltips_class32") {
     return TRUE;
   }
@@ -414,7 +667,7 @@ BOOL CALLBACK EnumOwnedPopupProc(HWND hwnd, LPARAM lParam) {
 
 bool HasActivePopupOrMenu(HWND chrome_root, POINT cursor_pt) {
   if (config.IsTopBarKeepOnPopup()) {
-    if (IsBookmarkPopupOpen()) {
+    if (IsBookmarkPopupOpen() || IsRecycleBinPopupOpen()) {
       return true;
     }
     GUITHREADINFO gti{sizeof(gti)};
@@ -464,44 +717,55 @@ void ApplyHideState(WindowState* st) {
       }
     }
 
-    if (restore_exact) {
+    const bool need_upper_clip = HasUpperMonitor(st->base_work_rc);
+    if (restore_exact || !need_upper_clip) {
+      // Without an upper monitor, the shifted-off top is clipped naturally by
+      // the screen edge and DWM keeps native transparency with zero white edge.
       ClearWindowRegion(st);
     } else {
-      // Clip to work area / window bottom so hidden top bar never bleeds onto
-      // an upper monitor and animating bottom never overlaps the taskbar.
-      const int top_inset = st->base_frame_rc.top - st->base_win_rc.top;
-      const int left_inset = st->base_frame_rc.left - st->base_win_rc.left;
-      const int right_inset = st->base_win_rc.right - st->base_frame_rc.right;
-
-      const int rgn_left = std::max(0, left_inset);
-      const int rgn_right = std::max(rgn_left + 1, base_w - right_inset);
-      const int rgn_top = std::max(0, top_inset + hide_px);
-      const LONG clip_bottom =
-          std::max(st->base_work_rc.bottom, st->base_frame_rc.bottom);
-      const int rgn_bottom =
-          std::max(rgn_top + 1, static_cast<int>(clip_bottom - target_y));
-
-      if (hide_px == 0 && st->is_zoomed) {
-        ApplyWindowRegion(st, rgn_left, 0, rgn_right, rgn_bottom);
-      } else {
-        ApplyWindowRegion(st, rgn_left, rgn_top, rgn_right, rgn_bottom);
+      RECT client_sc{};
+      RECT win_now{};
+      if (::GetWindowRect(st->hwnd, &win_now) &&
+          GetClientScreenRect(st->hwnd, &client_sc)) {
+        const int rgn_left =
+            std::max<int>(0, client_sc.left - win_now.left);
+        const int rgn_right =
+            std::max<int>(rgn_left + 1, client_sc.right - win_now.left);
+        const int top_inset = st->base_frame_rc.top - st->base_win_rc.top;
+        const int rgn_top = std::max(0, top_inset + hide_px);
+        const LONG clip_bottom =
+            std::max(st->base_work_rc.bottom, st->base_frame_rc.bottom);
+        const int rgn_bottom =
+            std::max(rgn_top + 1, static_cast<int>(clip_bottom - target_y));
+        ApplyWindowRegion(st, rgn_left,
+                          (hide_px == 0 && st->is_zoomed) ? 0 : rgn_top,
+                          rgn_right, rgn_bottom);
       }
     }
   } else {
     // Clip mode (floating / small windows): keep window position and size
-    // completely unchanged and clip the top bar region in place.
+    // unchanged and clip strictly to the rendered client bounds (excluding the
+    // 7-8px invisible DWM resize border so no white strip appears).
     if (hide_px <= 0) {
       ClearWindowRegion(st);
     } else {
       RECT win_rc{};
       RECT frame_rc{};
-      if (GetFrameRect(st->hwnd, &win_rc, &frame_rc)) {
+      RECT client_sc{};
+      if (GetFrameRect(st->hwnd, &win_rc, &frame_rc) &&
+          GetClientScreenRect(st->hwnd, &client_sc)) {
         const int win_w = win_rc.right - win_rc.left;
         const int win_h = win_rc.bottom - win_rc.top;
+        const int rgn_left =
+            std::max<int>(0, client_sc.left - win_rc.left);
+        const int rgn_right =
+            std::min<int>(win_w, client_sc.right - win_rc.left);
+        const int rgn_bottom =
+            std::min<int>(win_h, client_sc.bottom - win_rc.top);
         const int rgn_top =
-            std::max(0, static_cast<int>(frame_rc.top - win_rc.top) + hide_px);
-        if (win_h > rgn_top) {
-          ApplyWindowRegion(st, 0, rgn_top, win_w, win_h);
+            std::max<int>(0, static_cast<int>(frame_rc.top - win_rc.top) + hide_px);
+        if (rgn_right > rgn_left && rgn_bottom > rgn_top) {
+          ApplyWindowRegion(st, rgn_left, rgn_top, rgn_right, rgn_bottom);
         }
       }
     }
@@ -966,6 +1230,26 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
         TickTopBarAutoHide();
         return 0;
       }
+      if (wParam == kToastTimerId) {
+        auto& mgr = GetMgr();
+        if (!mgr.toast_hwnd) {
+          ::KillTimer(hwnd, kToastTimerId);
+          return 0;
+        }
+        const ULONGLONG elapsed = ::GetTickCount64() - mgr.toast_start_tick;
+        if (elapsed >= kToastHoldMs + kToastFadeMs) {
+          ::KillTimer(hwnd, kToastTimerId);
+          ::ShowWindow(mgr.toast_hwnd, SW_HIDE);
+        } else if (elapsed > kToastHoldMs) {
+          const double remain =
+              1.0 - static_cast<double>(elapsed - kToastHoldMs) /
+                        static_cast<double>(kToastFadeMs);
+          const BYTE alpha = static_cast<BYTE>(
+              std::clamp(std::lround(remain * 255.0), 0L, 255L));
+          PaintToastWindow(alpha);
+        }
+        return 0;
+      }
       break;
     case kMsgMousePing:
       TickTopBarAutoHide();
@@ -984,6 +1268,12 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       for (auto& [root, st] : mgr.states) {
         st->last_metrics_tick = 0;
       }
+      const bool effective = config.IsTopBarAutoHide() && mgr.runtime_enabled;
+      if (mgr.initialized_effective && effective != mgr.last_effective_enabled) {
+        ShowTopBarToggleToast(effective);
+      }
+      mgr.last_effective_enabled = effective;
+      mgr.initialized_effective = true;
       TickTopBarAutoHide();
       return 0;
     }
@@ -1187,6 +1477,8 @@ void TopBarAutoHide() {
     mgr.toggle_mods = LOWORD(parsed);
     mgr.toggle_vk = HIWORD(parsed);
   }
+  mgr.last_effective_enabled = config.IsTopBarAutoHide() && mgr.runtime_enabled;
+  mgr.initialized_effective = true;
 
   RegisterMouseHandler(TopBarMouseHandler, HandlerPriority::kLow);
   RegisterKeyboardHandler(TopBarKeyboardHandler, HandlerPriority::kHigh);

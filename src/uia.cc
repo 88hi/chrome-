@@ -1604,3 +1604,53 @@ std::optional<TopBarMetrics> GetChromeTopBarMetrics(HWND hwnd) {
 
   return TopBarMetrics{top_rc, win_rc, frame_rc, visible_top_height};
 }
+
+std::optional<std::wstring> GetOmniboxText(HWND hwnd) {
+  if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) {
+    return std::nullopt;
+  }
+
+  const UiaSession* session = GetUiaSession();
+  if (!session) {
+    return std::nullopt;
+  }
+
+  const auto window_element = GetElementFromWindow(*session, hwnd);
+  if (!window_element) {
+    return std::nullopt;
+  }
+
+  const auto top_container = FindShallowDescendantByClasses(
+      session->control_view_walker.Get(), window_element,
+      {L"TopContainerView"}, /*max_visited=*/256);
+  if (!top_container) {
+    return std::nullopt;
+  }
+
+  const auto omnibox = FindShallowDescendantByClasses(
+      session->control_view_walker.Get(), top_container,
+      {L"OmniboxViewViews"}, /*max_visited=*/160);
+  if (!omnibox) {
+    return std::nullopt;
+  }
+
+  ComPtr<IUnknown> pattern;
+  if (FAILED(omnibox->GetCurrentPattern(UIA_ValuePatternId,
+                                        pattern.ReleaseAndGetAddressOf())) ||
+      !pattern) {
+    return std::nullopt;
+  }
+
+  ComPtr<IUIAutomationValuePattern> value_pattern;
+  if (FAILED(pattern->QueryInterface(
+          IID_PPV_ARGS(value_pattern.ReleaseAndGetAddressOf()))) ||
+      !value_pattern) {
+    return std::nullopt;
+  }
+
+  ScopedBstr val;
+  if (FAILED(value_pattern->get_CurrentValue(val.Receive())) || !val) {
+    return std::nullopt;
+  }
+  return std::wstring(val.Get(), val.Length());
+}

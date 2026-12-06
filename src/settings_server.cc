@@ -25,6 +25,7 @@
 #include "bookmark_popup.h"
 #include "config.h"
 #include "pakpatch.h"
+#include "recycle_bin.h"
 #include "topbar_autohide.h"
 #include "utils.h"
 #include "version.h"
@@ -337,6 +338,8 @@ std::string BuildConfigJson() {
   AppendJsonField(json, "show_other_bookmarks",
                   GetIniInt(L"bookmarks", L"show_other_bookmarks", 1) != 0,
                   first);
+  AppendJsonField(json, "show_button",
+                  GetIniInt(L"bookmarks", L"show_button", 1) != 0, first);
   const std::string sync_diag =
       "mode=" + std::string(IsBookmarksPakPatched() ? "native_centered" : "fallback") +
       " | pak=" + GetBookmarksPakDiagnostic() +
@@ -392,10 +395,34 @@ std::string BuildConfigJson() {
                   GetIniInt(L"topbar", L"action_expand_ms", 1500), first);
   AppendJsonField(json, "preserve_bottom",
                   GetIniInt(L"topbar", L"preserve_bottom", 1) != 0, first);
+  AppendJsonField(json, "show_toast",
+                  GetIniInt(L"topbar", L"show_toast", 1) != 0, first);
   AppendJsonField(json, "min_window_width",
                   GetIniInt(L"topbar", L"min_window_width", 320), first);
   AppendJsonField(json, "min_window_height",
                   GetIniInt(L"topbar", L"min_window_height", 240), first);
+  json += "},";
+
+  // [recycle_bin]
+  json += "\"recycle_bin\":{";
+  first = true;
+  AppendJsonField(json, "enabled",
+                  GetIniInt(L"recycle_bin", L"enabled", 1) != 0, first);
+  AppendJsonField(
+      json, "hotkey",
+      WideToUtf8(GetIniString(L"recycle_bin", L"hotkey", L"Alt+Z")), first);
+  AppendJsonField(json, "max_items",
+                  GetIniInt(L"recycle_bin", L"max_items", 100), first);
+  AppendJsonField(json, "width", GetIniInt(L"recycle_bin", L"width", 520),
+                  first);
+  AppendJsonField(json, "max_height",
+                  GetIniInt(L"recycle_bin", L"max_height", 560), first);
+  AppendJsonField(
+      json, "reopen_in_background",
+      GetIniInt(L"recycle_bin", L"reopen_in_background", 0) != 0, first);
+  AppendJsonField(
+      json, "remove_after_reopen",
+      GetIniInt(L"recycle_bin", L"remove_after_reopen", 1) != 0, first);
   json += "}}";
   return json;
 }
@@ -629,6 +656,7 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"bookmarks.hover_color", L"bookmarks", L"hover_color"},
     {"bookmarks.show_other_bookmarks", L"bookmarks", L"show_other_bookmarks",
      true, 0, 1},
+    {"bookmarks.show_button", L"bookmarks", L"show_button", true, 0, 1},
     // topbar
     {"topbar.auto_hide", L"topbar", L"auto_hide", true, 0, 1},
     {"topbar.toggle_hotkey", L"topbar", L"toggle_hotkey"},
@@ -657,10 +685,21 @@ constexpr AllowedIniKey kAllowedKeys[] = {
     {"topbar.action_expand_ms", L"topbar", L"action_expand_ms", true, 300,
      5000},
     {"topbar.preserve_bottom", L"topbar", L"preserve_bottom", true, 0, 1},
+    {"topbar.show_toast", L"topbar", L"show_toast", true, 0, 1},
     {"topbar.min_window_width", L"topbar", L"min_window_width", true, 100,
      2000},
     {"topbar.min_window_height", L"topbar", L"min_window_height", true, 100,
      2000},
+    // recycle_bin
+    {"recycle_bin.enabled", L"recycle_bin", L"enabled", true, 0, 1},
+    {"recycle_bin.hotkey", L"recycle_bin", L"hotkey"},
+    {"recycle_bin.max_items", L"recycle_bin", L"max_items", true, 10, 500},
+    {"recycle_bin.width", L"recycle_bin", L"width", true, 360, 900},
+    {"recycle_bin.max_height", L"recycle_bin", L"max_height", true, 260, 900},
+    {"recycle_bin.reopen_in_background", L"recycle_bin",
+     L"reopen_in_background", true, 0, 1},
+    {"recycle_bin.remove_after_reopen", L"recycle_bin", L"remove_after_reopen",
+     true, 0, 1},
 };
 
 bool ApplyFlatConfigJson(std::string_view body) {
@@ -720,8 +759,10 @@ bool ApplyFlatConfigJson(std::string_view body) {
     Config::Instance().ReloadTabsConfig();
     Config::Instance().ReloadBookmarksConfig();
     Config::Instance().ReloadTopBarConfig();
+    Config::Instance().ReloadRecycleBinConfig();
     RefreshBookmarkButtons();
     RefreshTopBarAutoHide();
+    RefreshRecycleBin();
   }
   return any_written;
 }
@@ -827,7 +868,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
       std::string(R"HTML(
   <section class="card">
     <div class="card-title">多列书签弹窗 [bookmarks] <span class="sub">保存后立即热生效（快捷键需重启）</span></div>
-    <div class="row"><div class="label"><span class="t">启用收藏夹按钮与多列弹窗</span><span class="d">enabled（可按住 Alt+左键直接拖动按钮到任意位置）</span></div><input type="checkbox" id="bookmarks.enabled"></div>
+    <div class="row"><div class="label"><span class="t">启用多列书签弹窗与功能</span><span class="d">enabled（关闭后不再显示按钮和响应快捷键）</span></div><input type="checkbox" id="bookmarks.enabled"></div>
+    <div class="row"><div class="label"><span class="t">显示独立收藏夹按钮</span><span class="d">show_button（关闭可隐藏悬浮星标按钮，快捷键与原生书签弹窗仍可用；按住 Alt+左键可拖动位置）</span></div><input type="checkbox" id="bookmarks.show_button"></div>
     <div class="row col">
       <div class="label"><span class="t">按钮位置锚点</span><span class="d">button_anchor（切换到新锚点后建议点下方「重置偏移 (0, 0)」）</span></div>
       <select id="bookmarks.button_anchor"><option value="0">地址栏左侧</option><option value="1">工具栏最左侧</option><option value="2">标签栏左上角</option><option value="3">地址栏右侧（星标旁）</option></select>
@@ -895,8 +937,20 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">换页面/跳转加载时自动展开</span><span class="d">expand_on_page_change（点击链接跳转、前进后退、刷新）</span></div><input type="checkbox" id="topbar.expand_on_page_change"></div>
     <div class="row"><div class="label"><span class="t">动作触发后展开停留时长 (action_expand_ms)</span><span class="d">切标签/换页/滚到顶展开后停留毫秒数（300 - 5000）</span></div><input type="number" id="topbar.action_expand_ms" min="300" max="5000" step="100"></div>
     <div class="row"><div class="label"><span class="t">底部贴齐防遮挡 (preserve_bottom)</span><span class="d">展开时恢复窗口原高度，防止底部被 Windows 任务栏遮挡</span></div><input type="checkbox" id="topbar.preserve_bottom"></div>
+    <div class="row"><div class="label"><span class="t">开启/关闭时显示屏幕提示 (show_toast)</span><span class="d">切换顶栏自动折叠状态时显示浮动提示</span></div><input type="checkbox" id="topbar.show_toast"></div>
     <div class="row"><div class="label"><span class="t">最小生效窗口宽度 (min_window_width)</span><span class="d">低于此宽度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_width" min="100" max="2000" step="20"></div>
     <div class="row"><div class="label"><span class="t">最小生效窗口高度 (min_window_height)</span><span class="d">低于此高度时不启用（100 - 2000 像素）</span></div><input type="number" id="topbar.min_window_height" min="100" max="2000" step="20"></div>
+  </section>
+
+  <section class="card">
+    <div class="card-title">网页回收站 [recycle_bin] <span class="sub">复刻 360 极速浏览器已关闭网页列表与历史检索（保存即热生效）</span></div>
+    <div class="row"><div class="label"><span class="t">启用网页回收站 (enabled)</span><span class="d">自动记录已关闭标签页并支持快捷键调出列表</span></div><input type="checkbox" id="recycle_bin.enabled"></div>
+    <div class="row"><div class="label"><span class="t">打开回收站快捷键 (hotkey)</span><span class="d">点击输入框后直接按下组合键录制，默认 Alt+Z（按 Backspace 清空）</span></div><div class="hotkey-wrap"><input type="text" id="recycle_bin.hotkey" class="hotkey-input" readonly placeholder="点击后按组合键"><button type="button" class="hk-clear" data-clear="recycle_bin.hotkey">清空</button></div></div>
+    <div class="row"><div class="label"><span class="t">最大保留条数 (max_items)</span><span class="d">最多记录的已关闭网页数量（10 - 500）</span></div><input type="number" id="recycle_bin.max_items" min="10" max="500" step="10"></div>
+    <div class="row"><div class="label"><span class="t">弹窗宽度（像素）</span><span class="d">width（360 - 900）</span></div><input type="number" id="recycle_bin.width" min="360" max="900" step="20"></div>
+    <div class="row"><div class="label"><span class="t">弹窗最大高度（像素）</span><span class="d">max_height（260 - 900）</span></div><input type="number" id="recycle_bin.max_height" min="260" max="900" step="20"></div>
+    <div class="row"><div class="label"><span class="t">恢复时在后台打开 (reopen_in_background)</span><span class="d">勾选后不自动切换到恢复的标签页</span></div><input type="checkbox" id="recycle_bin.reopen_in_background"></div>
+    <div class="row"><div class="label"><span class="t">恢复后从回收站移除 (remove_after_reopen)</span><span class="d">打开某条已关闭记录后将其从回收站列表中移除</span></div><input type="checkbox" id="recycle_bin.remove_after_reopen"></div>
   </section>
 
   <section class="card">
@@ -924,7 +978,7 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">启用 win32k 兜底 (win32k)</span><span class="d">仅在启动崩溃时开启</span></div><input type="checkbox" id="general.win32k"></div>
   </section>
 
-  <div class="notice">提示：[tabs]、[bookmarks] 与 [topbar] 设置保存后立即生效；[proxy] 本地代理与 [general] 启动项修改后请完全关闭并重启 Chrome。</div>
+  <div class="notice">提示：[tabs]、[bookmarks]、[topbar] 与 [recycle_bin] 设置保存后立即生效；[proxy] 本地代理与 [general] 启动项修改后请完全关闭并重启 Chrome。</div>
 </main>
 <div id="toast"></div>
 <script>
@@ -942,7 +996,7 @@ const fields = [
   'tabs.keep_last_tab','tabs.wheel_tab','tabs.wheel_tab_when_press_rbutton',
   'tabs.hover_tab','tabs.hover_tab_delay','tabs.open_url_new_tab',
   'tabs.open_bookmark_new_tab','tabs.open_home_new_tab','tabs.super_drag','tabs.new_tab_disable','tabs.new_tab_disable_name',
-  'bookmarks.enabled','bookmarks.button_anchor','bookmarks.button_offset_x','bookmarks.button_offset_y',
+  'bookmarks.enabled','bookmarks.show_button','bookmarks.button_anchor','bookmarks.button_offset_x','bookmarks.button_offset_y',
   'bookmarks.hotkey','bookmarks.button_size',
   'bookmarks.column_width','bookmarks.max_height','bookmarks.item_height','bookmarks.font_size',
   'bookmarks.font_family','bookmarks.icon_size','bookmarks.corner_radius','bookmarks.theme',
@@ -953,7 +1007,9 @@ const fields = [
   'topbar.keep_on_omnibox_focus','topbar.expand_on_shortcut','topbar.keep_on_popup',
   'topbar.keep_on_drag','topbar.pause_in_fullscreen','topbar.expand_on_scroll_up',
   'topbar.expand_on_tab_switch','topbar.expand_on_page_change','topbar.action_expand_ms',
-  'topbar.preserve_bottom','topbar.min_window_width','topbar.min_window_height',
+  'topbar.preserve_bottom','topbar.show_toast','topbar.min_window_width','topbar.min_window_height',
+  'recycle_bin.enabled','recycle_bin.hotkey','recycle_bin.max_items',
+  'recycle_bin.width','recycle_bin.max_height','recycle_bin.reopen_in_background','recycle_bin.remove_after_reopen',
   'proxy.enabled','proxy.server','proxy.bypass_list',
   'general.ui_scale','general.boss_key','general.translate_key','general.command_line',
   'general.data_dir','general.cache_dir','general.launch_on_startup',

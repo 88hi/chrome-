@@ -14,6 +14,7 @@ class Config {
   void ReloadTabsConfig();
   void ReloadBookmarksConfig();
   void ReloadTopBarConfig();
+  void ReloadRecycleBinConfig();
   void UpdateBookmarkPopupSize(int column_width, int max_height);
   void UpdateBookmarkButtonOffset(int offset_x, int offset_y);
 
@@ -137,6 +138,9 @@ class Config {
   bool IsBookmarksShowOther() const {
     return bookmarks_show_other_.load(std::memory_order_relaxed);
   }
+  bool IsBookmarksShowButton() const {
+    return bookmarks_show_button_.load(std::memory_order_relaxed);
+  }
 
   // topbar auto-hide (atomic for hot-reload)
   bool IsTopBarAutoHide() const {
@@ -200,11 +204,35 @@ class Config {
   bool IsTopBarPreserveBottom() const {
     return topbar_preserve_bottom_.load(std::memory_order_relaxed);
   }
+  bool IsTopBarShowToast() const {
+    return topbar_show_toast_.load(std::memory_order_relaxed);
+  }
   int GetTopBarMinWindowWidth() const {
     return topbar_min_window_width_.load(std::memory_order_relaxed);
   }
   int GetTopBarMinWindowHeight() const {
     return topbar_min_window_height_.load(std::memory_order_relaxed);
+  }
+
+  // recycle bin (atomic/synchronized for hot-reload)
+  bool IsRecycleBinEnabled() const {
+    return recycle_bin_enabled_.load(std::memory_order_relaxed);
+  }
+  std::wstring GetRecycleBinHotkey() const;
+  int GetRecycleBinMaxItems() const {
+    return recycle_bin_max_items_.load(std::memory_order_relaxed);
+  }
+  int GetRecycleBinWidth() const {
+    return recycle_bin_width_.load(std::memory_order_relaxed);
+  }
+  int GetRecycleBinMaxHeight() const {
+    return recycle_bin_max_height_.load(std::memory_order_relaxed);
+  }
+  bool IsRecycleBinReopenInBackground() const {
+    return recycle_bin_reopen_in_bg_.load(std::memory_order_relaxed);
+  }
+  bool IsRecycleBinRemoveAfterReopen() const {
+    return recycle_bin_remove_after_reopen_.load(std::memory_order_relaxed);
   }
 
   // keymapping
@@ -278,6 +306,7 @@ class Config {
   std::atomic<uint32_t> bookmarks_text_color_{0x202124};
   std::atomic<uint32_t> bookmarks_hover_color_{0xE8F0FE};
   std::atomic<bool> bookmarks_show_other_{true};
+  std::atomic<bool> bookmarks_show_button_{true};
 
   // topbar auto-hide
   std::atomic<bool> topbar_auto_hide_{false};
@@ -301,8 +330,18 @@ class Config {
   std::atomic<bool> topbar_expand_on_page_change_{true};
   std::atomic<int> topbar_action_expand_ms_{1500};
   std::atomic<bool> topbar_preserve_bottom_{true};
+  std::atomic<bool> topbar_show_toast_{true};
   std::atomic<int> topbar_min_window_width_{320};
   std::atomic<int> topbar_min_window_height_{240};
+
+  // recycle bin
+  std::atomic<bool> recycle_bin_enabled_{true};
+  std::wstring recycle_bin_hotkey_;
+  std::atomic<int> recycle_bin_max_items_{100};
+  std::atomic<int> recycle_bin_width_{520};
+  std::atomic<int> recycle_bin_max_height_{560};
+  std::atomic<bool> recycle_bin_reopen_in_bg_{false};
+  std::atomic<bool> recycle_bin_remove_after_reopen_{true};
 
   // keymapping
   std::vector<KeyMappingPair> key_mappings_;

@@ -254,6 +254,7 @@ void UpdateButtonPosition(ButtonEntry* entry) {
     return;
   }
   if (!config.IsBookmarksPopupEnabled() ||
+      !config.IsBookmarksShowButton() ||
       !::IsWindow(entry->chrome_root) ||
       !::IsWindowVisible(entry->chrome_root) ||
       ::IsIconic(entry->chrome_root) ||
@@ -467,10 +468,10 @@ void SyncButtonsWithChromeWindows() {
     }
   }
 
-  if (!config.IsBookmarksPopupEnabled()) {
+  if (!config.IsBookmarksPopupEnabled() || !config.IsBookmarksShowButton()) {
     for (auto& [root, entry] : mgr.buttons) {
       if (entry->btn_hwnd) {
-        ::ShowWindow(entry->btn_hwnd, SW_HIDE);
+        HideButtonIfVisible(entry.get());
       }
     }
     return;

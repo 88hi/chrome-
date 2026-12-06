@@ -18,6 +18,7 @@ namespace {
 
 std::shared_mutex g_bookmarks_font_mutex;
 std::shared_mutex g_topbar_hotkey_mutex;
+std::shared_mutex g_recycle_bin_hotkey_mutex;
 
 uint32_t ParseHexColor(std::wstring_view str, uint32_t fallback) {
   if (!str.empty() && str.front() == L'#') {
@@ -104,6 +105,9 @@ void Config::LoadConfig() {
   topbar_toggle_hotkey_ = GetIniString(L"topbar", L"toggle_hotkey", L"");
   ReloadTopBarConfig();
 
+  // recycle bin
+  ReloadRecycleBinConfig();
+
   // keymapping
   LoadKeyMappings();
 }
@@ -189,6 +193,9 @@ void Config::ReloadBookmarksConfig() {
   bookmarks_show_other_.store(
       GetIniInt(L"bookmarks", L"show_other_bookmarks", 1) != 0,
       std::memory_order_relaxed);
+  bookmarks_show_button_.store(
+      GetIniInt(L"bookmarks", L"show_button", 1) != 0,
+      std::memory_order_relaxed);
 
   std::wstring font =
       GetIniString(L"bookmarks", L"font_family", L"Microsoft YaHei UI");
@@ -261,6 +268,9 @@ void Config::ReloadTopBarConfig() {
   topbar_preserve_bottom_.store(
       GetIniInt(L"topbar", L"preserve_bottom", 1) != 0,
       std::memory_order_relaxed);
+  topbar_show_toast_.store(
+      GetIniInt(L"topbar", L"show_toast", 1) != 0,
+      std::memory_order_relaxed);
   topbar_min_window_width_.store(
       std::clamp(GetIniInt(L"topbar", L"min_window_width", 320), 100, 2000),
       std::memory_order_relaxed);
@@ -278,6 +288,38 @@ void Config::ReloadTopBarConfig() {
 std::wstring Config::GetTopBarToggleHotkey() const {
   std::shared_lock lock(g_topbar_hotkey_mutex);
   return topbar_toggle_hotkey_;
+}
+
+void Config::ReloadRecycleBinConfig() {
+  recycle_bin_enabled_.store(
+      GetIniInt(L"recycle_bin", L"enabled", 1) != 0,
+      std::memory_order_relaxed);
+  recycle_bin_max_items_.store(
+      std::clamp(GetIniInt(L"recycle_bin", L"max_items", 100), 10, 500),
+      std::memory_order_relaxed);
+  recycle_bin_width_.store(
+      std::clamp(GetIniInt(L"recycle_bin", L"width", 520), 360, 900),
+      std::memory_order_relaxed);
+  recycle_bin_max_height_.store(
+      std::clamp(GetIniInt(L"recycle_bin", L"max_height", 560), 260, 900),
+      std::memory_order_relaxed);
+  recycle_bin_reopen_in_bg_.store(
+      GetIniInt(L"recycle_bin", L"reopen_in_background", 0) != 0,
+      std::memory_order_relaxed);
+  recycle_bin_remove_after_reopen_.store(
+      GetIniInt(L"recycle_bin", L"remove_after_reopen", 1) != 0,
+      std::memory_order_relaxed);
+
+  std::wstring hk = GetIniString(L"recycle_bin", L"hotkey", L"Alt+Z");
+  {
+    std::unique_lock lock(g_recycle_bin_hotkey_mutex);
+    recycle_bin_hotkey_ = std::move(hk);
+  }
+}
+
+std::wstring Config::GetRecycleBinHotkey() const {
+  std::shared_lock lock(g_recycle_bin_hotkey_mutex);
+  return recycle_bin_hotkey_;
 }
 
 std::wstring Config::GetBookmarksFontFamily() const {

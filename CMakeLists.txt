@@ -203,6 +203,7 @@ add_library(chrome_plus SHARED
   src/pakpatch.cc
   src/policies.cc
   src/portable.cc
+  src/recycle_bin.cc
   src/settings_server.cc
   src/superdrag.cc
   src/tabbookmark.cc

@@ -2969,6 +2969,24 @@ std::wstring BookmarkModel::GetDiagnosticInfo() const {
   return store.last_diag;
 }
 
+std::wstring BookmarkModel::GetProfileDir() const {
+  auto& store = GetStore();
+  {
+    std::lock_guard lock(store.mutex);
+    if (!store.profile_dir.empty()) {
+      return store.profile_dir;
+    }
+  }
+  if (auto found = FindBestActiveProfileDir(nullptr)) {
+    std::lock_guard lock(store.mutex);
+    if (store.profile_dir.empty()) {
+      store.profile_dir = *found;
+    }
+    return store.profile_dir;
+  }
+  return L"";
+}
+
 std::shared_ptr<const std::vector<BookmarkNode>> BookmarkModel::GetRootItems()
     const {
   auto& store = GetStore();
