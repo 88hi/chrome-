@@ -388,11 +388,6 @@ std::vector<RecycleItem> ParseSnssTabsFile(const std::wstring& profile_dir) {
     std::memcpy(&v, data.data() + pos, 2);
     return v;
   };
-  auto read_u32 = [&](size_t pos) -> uint32_t {
-    uint32_t v = 0;
-    std::memcpy(&v, data.data() + pos, 4);
-    return v;
-  };
 
   struct TabNav {
     int32_t tab_id = 0;
@@ -1155,7 +1150,7 @@ void PaintPopup() {
       return;
     }
   } else {
-    const D2D1_SIZE_U cur_sz = mgr.rt->GetSize();
+    const D2D1_SIZE_U cur_sz = mgr.rt->GetPixelSize();
     if (cur_sz.width != w || cur_sz.height != h) {
       mgr.rt->Resize(D2D1::SizeU(w, h));
     }
