@@ -1654,3 +1654,71 @@ std::optional<std::wstring> GetOmniboxText(HWND hwnd) {
   }
   return std::wstring(val.Get(), val.Length());
 }
+
+std::optional<bool> IsWebPageAtScrollTop(HWND hwnd, POINT screen_pt) {
+  if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) {
+    return std::nullopt;
+  }
+
+  const UiaSession* session = GetUiaSession();
+  if (!session || !session->automation || !session->control_view_walker) {
+    return std::nullopt;
+  }
+
+  ComPtr<IUIAutomationElement> cur;
+  if (FAILED(session->automation->ElementFromPoint(
+          screen_pt, cur.ReleaseAndGetAddressOf())) ||
+      !cur) {
+    return std::nullopt;
+  }
+
+  const DWORD target_pid = GetCurrentProcessId();
+  bool saw_document = false;
+  for (int depth = 0; depth < 18 && cur; ++depth) {
+    int pid = 0;
+    if (SUCCEEDED(cur->get_CurrentProcessId(&pid)) &&
+        static_cast<DWORD>(pid) != target_pid) {
+      break;
+    }
+
+    CONTROLTYPEID ctype = 0;
+    if (SUCCEEDED(cur->get_CurrentControlType(&ctype)) &&
+        ctype == UIA_DocumentControlTypeId) {
+      saw_document = true;
+    }
+
+    ComPtr<IUnknown> pat;
+    if (SUCCEEDED(cur->GetCurrentPattern(UIA_ScrollPatternId,
+                                         pat.ReleaseAndGetAddressOf())) &&
+        pat) {
+      ComPtr<IUIAutomationScrollPattern> scroll;
+      if (SUCCEEDED(pat->QueryInterface(
+              IID_PPV_ARGS(scroll.ReleaseAndGetAddressOf()))) &&
+          scroll) {
+        BOOL vert_scrollable = FALSE;
+        double vert_pct = -1.0;
+        if (SUCCEEDED(scroll->get_CurrentVerticallyScrollable(
+                &vert_scrollable)) &&
+            vert_scrollable) {
+          if (SUCCEEDED(scroll->get_CurrentVerticalScrollPercent(&vert_pct))) {
+            return vert_pct >= 0.0 && vert_pct <= 0.5;
+          }
+        }
+      }
+    }
+
+    ComPtr<IUIAutomationElement> parent;
+    if (FAILED(session->control_view_walker->GetParentElement(
+            cur.Get(), parent.ReleaseAndGetAddressOf()))) {
+      break;
+    }
+    cur = std::move(parent);
+  }
+
+  if (saw_document) {
+    // Document loaded in UIA without a scrollable vertical container -> page
+    // fits on screen and is already at the top.
+    return true;
+  }
+  return std::nullopt;
+}
