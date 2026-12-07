@@ -160,7 +160,9 @@ struct WindowState {
   bool action_expand_active = false;
   ULONGLONG last_metrics_tick = 0;
   ULONGLONG last_user_input_tick = 0;
-  ULONGLONG last_wheel_check_tick = 0;
+  int wheel_up_accum = 0;
+  ULONGLONG last_at_top_wheel_tick = 0;
+  int at_top_wheel_streak = 0;
   bool has_initial_title = false;
   std::wstring last_title;
   bool dragging_in_topbar = false;
@@ -1315,17 +1317,32 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       WindowState* st = it->second.get();
       const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
       const auto at_top = IsWebPageAtScrollTop(st->hwnd, pt);
+      bool is_at_top = false;
       if (at_top.has_value()) {
-        if (*at_top) {
-          TriggerActionExpand(st, ::GetTickCount64());
-        }
+        is_at_top = *at_top;
       } else {
         const int visible_top =
             st->base_frame_rc.top +
             (st->is_shift_mode ? 0 : st->current_hide_px);
-        if (pt.y <= visible_top + ScalePx(120, st->dpi)) {
-          TriggerActionExpand(st, ::GetTickCount64());
-        }
+        is_at_top = (pt.y <= visible_top + ScalePx(120, st->dpi));
+      }
+      if (!is_at_top) {
+        st->at_top_wheel_streak = 0;
+        st->last_at_top_wheel_tick = 0;
+        return 0;
+      }
+      const ULONGLONG now = ::GetTickCount64();
+      if (st->last_at_top_wheel_tick > 0 &&
+          now - st->last_at_top_wheel_tick <= 2000) {
+        ++st->at_top_wheel_streak;
+      } else {
+        st->at_top_wheel_streak = 1;
+      }
+      st->last_at_top_wheel_tick = now;
+      if (st->at_top_wheel_streak >= 2) {
+        st->at_top_wheel_streak = 0;
+        st->last_at_top_wheel_tick = 0;
+        TriggerActionExpand(st, now);
       }
       return 0;
     }
@@ -1422,13 +1439,18 @@ bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
       if (scroll_mode == 2) {
         TriggerActionExpand(st, now);
       } else if (scroll_mode == 1 && mgr.coordinator_hwnd) {
-        if (now - st->last_wheel_check_tick >= 40) {
-          st->last_wheel_check_tick = now;
+        st->wheel_up_accum += delta;
+        if (st->wheel_up_accum >= WHEEL_DELTA) {
+          st->wheel_up_accum = 0;
           ::PostMessageW(mgr.coordinator_hwnd, kMsgWheelUpCheck,
                          reinterpret_cast<WPARAM>(st->hwnd),
                          MAKELPARAM(pmouse->pt.x, pmouse->pt.y));
         }
       }
+    } else if (delta < 0) {
+      st->wheel_up_accum = 0;
+      st->at_top_wheel_streak = 0;
+      st->last_at_top_wheel_tick = 0;
     }
     return false;
   }

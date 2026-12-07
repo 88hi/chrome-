@@ -939,8 +939,8 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">拖拽标签页时保持展开</span><span class="d">keep_on_drag</span></div><input type="checkbox" id="topbar.keep_on_drag"></div>
     <div class="row"><div class="label"><span class="t">全屏时暂停自动折叠</span><span class="d">pause_in_fullscreen（F11 或视频全屏时不干扰）</span></div><input type="checkbox" id="topbar.pause_in_fullscreen"></div>
     <div class="row">
-      <div class="label"><span class="t">滚轮上滚到顶时展开 (expand_on_scroll_up)</span><span class="d">页面浏览到顶部再向上滚轮时自动展开顶栏</span></div>
-      <select id="topbar.expand_on_scroll_up"><option value="1">智能（页面到顶部再上滚时展开）</option><option value="2">任意向上滚轮即展开</option><option value="0">关闭</option></select>
+      <div class="label"><span class="t">滚轮上滚到顶时展开 (expand_on_scroll_up)</span><span class="d">页面浏览到顶部后再上滚两次时自动展开顶栏</span></div>
+      <select id="topbar.expand_on_scroll_up"><option value="1">智能（页面到顶部再上滚两次展开）</option><option value="2">任意向上滚轮即展开</option><option value="0">关闭</option></select>
     </div>
     <div class="row"><div class="label"><span class="t">切换标签页时自动展开</span><span class="d">expand_on_tab_switch（Ctrl+Tab / 右键滚轮 / 切换或新建关闭标签）</span></div><input type="checkbox" id="topbar.expand_on_tab_switch"></div>
     <div class="row"><div class="label"><span class="t">换页面/跳转加载时自动展开</span><span class="d">expand_on_page_change（点击链接跳转、前进后退、刷新）</span></div><input type="checkbox" id="topbar.expand_on_page_change"></div>
