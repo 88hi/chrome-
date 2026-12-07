@@ -47,7 +47,6 @@ constexpr UINT_PTR kSubclassId = 0x54425343;  // 'TBSC'
 constexpr UINT kDefaultDpi = 96;
 constexpr ULONGLONG kMetricsRefreshMs = 600;
 constexpr ULONGLONG kWindowWarmupMs = 400;
-constexpr ULONGLONG kWheelStreakGapMs = 450;
 constexpr ULONGLONG kTitleInputWindowMs = 15000;
 
 constexpr UINT kCmdBack = 33000;
@@ -160,8 +159,7 @@ struct WindowState {
   bool action_expand_active = false;
   ULONGLONG last_metrics_tick = 0;
   ULONGLONG last_user_input_tick = 0;
-  ULONGLONG last_wheel_up_tick = 0;
-  int wheel_up_streak = 0;
+  ULONGLONG suppress_action_expand_until = 0;
   bool has_initial_title = false;
   std::wstring last_title;
   bool dragging_in_topbar = false;
@@ -546,15 +544,18 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
              (config.IsTopBarExpandOnPageChange() ||
               config.IsTopBarExpandOnShortcut()))) {
           const ULONGLONG now = ::GetTickCount64();
-          st->last_user_input_tick = now;
-          const ULONGLONG hold_ms =
-              static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
-          if (hold_ms > 0) {
-            st->force_expand_until =
-                std::max(st->force_expand_until, now + hold_ms);
-            st->action_expand_active = true;
-            if (mgr.coordinator_hwnd) {
-              ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
+          if (now >= st->suppress_action_expand_until &&
+              !IsKeyPressed(VK_RBUTTON)) {
+            st->last_user_input_tick = now;
+            const ULONGLONG hold_ms =
+                static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
+            if (hold_ms > 0) {
+              st->force_expand_until =
+                  std::max(st->force_expand_until, now + hold_ms);
+              st->action_expand_active = true;
+              if (mgr.coordinator_hwnd) {
+                ::PostMessageW(mgr.coordinator_hwnd, kMsgMousePing, 0, 0);
+              }
             }
           }
         }
@@ -656,7 +657,9 @@ BOOL CALLBACK EnumOwnedPopupProc(HWND hwnd, LPARAM lParam) {
       cls_view == L"ChromePlusBookmarkPopup" ||
       cls_view == L"ChromePlusRecycleBinPopup" ||
       cls_view == L"ChromePlusTopBarToast" ||
-      cls_view == L"tooltips_class32") {
+      cls_view == L"tooltips_class32" ||
+      cls_view == L"#32768" ||
+      cls_view == L"Chrome_WidgetWin_2") {
     return TRUE;
   }
 
@@ -665,14 +668,12 @@ BOOL CALLBACK EnumOwnedPopupProc(HWND hwnd, LPARAM lParam) {
     return TRUE;
   }
 
-  const bool is_menu =
-      (cls_view == L"#32768" || cls_view == L"Chrome_WidgetWin_2");
   const bool is_active =
       (::GetForegroundWindow() == hwnd || ::GetActiveWindow() == hwnd);
   const bool is_activatable = (ex_style & WS_EX_NOACTIVATE) == 0;
   const bool cursor_inside = ::PtInRect(&rc, ctx->cursor_pt) != FALSE;
 
-  if (is_menu || is_active || is_activatable || cursor_inside) {
+  if (is_active || is_activatable || cursor_inside) {
     ctx->found = true;
     return FALSE;
   }
@@ -683,12 +684,6 @@ bool HasActivePopupOrMenu(HWND chrome_root, POINT cursor_pt) {
   if (config.IsTopBarKeepOnPopup()) {
     if (IsBookmarkPopupOpen() || IsRecycleBinPopupOpen()) {
       return true;
-    }
-    GUITHREADINFO gti{sizeof(gti)};
-    if (::GetGUIThreadInfo(::GetCurrentThreadId(), &gti)) {
-      if ((gti.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)) != 0) {
-        return true;
-      }
     }
     PopupCheckCtx ctx{chrome_root, ::GetCurrentProcessId(), cursor_pt, false};
     ::EnumWindows(EnumOwnedPopupProc, reinterpret_cast<LPARAM>(&ctx));
@@ -1183,7 +1178,8 @@ void TickTopBarAutoHide() {
 }
 
 void TriggerActionExpand(WindowState* st, ULONGLONG now) {
-  if (!st) {
+  if (!st || now < st->suppress_action_expand_until ||
+      IsKeyPressed(VK_RBUTTON)) {
     return;
   }
   const ULONGLONG hold_ms =
@@ -1354,11 +1350,21 @@ bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
   const ULONGLONG now = ::GetTickCount64();
   const auto* pmouse = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
 
-  if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN ||
-      wParam == WM_MBUTTONDOWN) {
+  if (wParam == WM_LBUTTONDOWN || wParam == WM_MBUTTONDOWN) {
     if (pmouse) {
       if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
         st->last_user_input_tick = now;
+        st->suppress_action_expand_until = 0;
+      }
+    }
+    return false;
+  }
+
+  if (wParam == WM_RBUTTONDOWN || wParam == WM_RBUTTONUP) {
+    if (pmouse) {
+      if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
+        st->suppress_action_expand_until =
+            std::max(st->suppress_action_expand_until, now + 500);
       }
     }
     return false;
@@ -1371,29 +1377,26 @@ bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
     if (!st) {
       return false;
     }
-    st->last_user_input_tick = now;
 
-    if (delta > 0 && !IsKeyPressed(VK_RBUTTON)) {
+    if (IsKeyPressed(VK_RBUTTON)) {
+      st->suppress_action_expand_until =
+          std::max(st->suppress_action_expand_until, now + 1000);
+      return false;
+    }
+
+    st->last_user_input_tick = now;
+    if (delta > 0) {
       const int scroll_mode = config.GetTopBarExpandOnScrollUp();
       if (scroll_mode > 0) {
-        if (now - st->last_wheel_up_tick <= kWheelStreakGapMs) {
-          ++st->wheel_up_streak;
-        } else {
-          st->wheel_up_streak = 1;
-        }
-        st->last_wheel_up_tick = now;
-
         const int visible_top =
             st->base_frame_rc.top +
             (st->is_shift_mode ? 0 : st->current_hide_px);
         const bool near_top_area =
             pmouse->pt.y <= visible_top + ScalePx(180, st->dpi);
-        if (scroll_mode == 2 || near_top_area || st->wheel_up_streak >= 3) {
+        if (scroll_mode == 2 || near_top_area) {
           TriggerActionExpand(st, now);
         }
       }
-    } else if (delta < 0) {
-      st->wheel_up_streak = 0;
     }
     return false;
   }
@@ -1487,6 +1490,7 @@ bool TopBarKeyboardHandler(WPARAM wParam, LPARAM lParam) {
        (ctrl && !alt && !shift && wParam == 'R'));
 
   if (is_topbar_shortcut || is_tab_switch_key || is_page_nav_key) {
+    st->suppress_action_expand_until = 0;
     TriggerActionExpand(st, now);
   }
   return false;

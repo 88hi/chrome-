@@ -935,14 +935,14 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--accent);cursor:po
     <div class="row"><div class="label"><span class="t">顶栏高度微调 (height_offset)</span><span class="d">在自动探测高度基础上增减像素（-40 ~ 40）</span></div><input type="number" id="topbar.height_offset" min="-40" max="40"></div>
     <div class="row"><div class="label"><span class="t">地址栏获焦时保持展开</span><span class="d">keep_on_omnibox_focus</span></div><input type="checkbox" id="topbar.keep_on_omnibox_focus"></div>
     <div class="row"><div class="label"><span class="t">快捷键自动展开</span><span class="d">expand_on_shortcut（Ctrl+L / Alt+D / Ctrl+T / Ctrl+K / F6）</span></div><input type="checkbox" id="topbar.expand_on_shortcut"></div>
-    <div class="row"><div class="label"><span class="t">弹窗/菜单打开时保持展开</span><span class="d">keep_on_popup（书签弹窗、扩展弹窗、右键菜单）</span></div><input type="checkbox" id="topbar.keep_on_popup"></div>
+    <div class="row"><div class="label"><span class="t">弹窗打开时保持展开</span><span class="d">keep_on_popup（书签弹窗、扩展弹窗）</span></div><input type="checkbox" id="topbar.keep_on_popup"></div>
     <div class="row"><div class="label"><span class="t">拖拽标签页时保持展开</span><span class="d">keep_on_drag</span></div><input type="checkbox" id="topbar.keep_on_drag"></div>
     <div class="row"><div class="label"><span class="t">全屏时暂停自动折叠</span><span class="d">pause_in_fullscreen（F11 或视频全屏时不干扰）</span></div><input type="checkbox" id="topbar.pause_in_fullscreen"></div>
     <div class="row">
       <div class="label"><span class="t">滚轮上滚到顶时展开 (expand_on_scroll_up)</span><span class="d">向上滚动页面到顶部时自动展开顶栏</span></div>
-      <select id="topbar.expand_on_scroll_up"><option value="1">智能（顶部区域或连续上滚时展开）</option><option value="2">任意向上滚轮即展开</option><option value="0">关闭</option></select>
+      <select id="topbar.expand_on_scroll_up"><option value="1">顶部区域向上滚轮时展开</option><option value="2">任意向上滚轮即展开</option><option value="0">关闭</option></select>
     </div>
-    <div class="row"><div class="label"><span class="t">切换标签页时自动展开</span><span class="d">expand_on_tab_switch（Ctrl+Tab / 右键滚轮 / 切换或新建关闭标签）</span></div><input type="checkbox" id="topbar.expand_on_tab_switch"></div>
+    <div class="row"><div class="label"><span class="t">切换标签页时自动展开</span><span class="d">expand_on_tab_switch（Ctrl+Tab / 切换或新建关闭标签）</span></div><input type="checkbox" id="topbar.expand_on_tab_switch"></div>
     <div class="row"><div class="label"><span class="t">换页面/跳转加载时自动展开</span><span class="d">expand_on_page_change（点击链接跳转、前进后退、刷新）</span></div><input type="checkbox" id="topbar.expand_on_page_change"></div>
     <div class="row"><div class="label"><span class="t">动作触发后展开停留时长（秒）(action_expand_ms)</span><span class="d">切标签/换页/滚到顶展开后停留秒数（0 - 6000 秒，支持小数如 1.5）</span></div><input type="number" id="topbar.action_expand_ms" min="0" max="6000" step="any"></div>
     <div class="row"><div class="label"><span class="t">底部贴齐防遮挡 (preserve_bottom)</span><span class="d">展开时恢复窗口原高度，防止底部被 Windows 任务栏遮挡</span></div><input type="checkbox" id="topbar.preserve_bottom"></div>
