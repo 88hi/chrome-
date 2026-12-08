@@ -540,12 +540,11 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
              raw_id == IDC_SELECT_PREVIOUS_TAB);
         const bool is_nav_cmd =
             (raw_id == IDC_HOME || raw_id == kCmdBack ||
-             raw_id == kCmdForward || raw_id == kCmdReload ||
-             raw_id == IDC_FOCUS_LOCATION);
+             raw_id == kCmdForward || raw_id == kCmdReload);
+        const bool is_shortcut_cmd = (raw_id == IDC_FOCUS_LOCATION);
         if ((is_tab_cmd && config.IsTopBarExpandOnTabSwitch()) ||
-            (is_nav_cmd &&
-             (config.IsTopBarExpandOnPageChange() ||
-              config.IsTopBarExpandOnShortcut()))) {
+            (is_nav_cmd && config.IsTopBarExpandOnPageChange()) ||
+            (is_shortcut_cmd && config.IsTopBarExpandOnShortcut())) {
           const ULONGLONG now = ::GetTickCount64();
           st->last_user_input_tick = now;
           const ULONGLONG hold_ms =
@@ -1259,9 +1258,8 @@ void CALLBACK WinEventProc(HWINEVENTHOOK,
     if (cur_title != st->last_title) {
       st->last_title = cur_title;
       const ULONGLONG now = ::GetTickCount64();
-      const bool want_expand = config.IsTopBarExpandOnTabSwitch() ||
-                               config.IsTopBarExpandOnPageChange();
-      if (want_expand && now - st->created_tick >= kWindowWarmupMs &&
+      if (config.IsTopBarExpandOnPageChange() &&
+          now - st->created_tick >= kWindowWarmupMs &&
           ::GetForegroundWindow() == hwnd &&
           now - st->last_user_input_tick <= kTitleInputWindowMs) {
         TriggerActionExpand(st, now);
