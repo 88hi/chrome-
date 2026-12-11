@@ -15,6 +15,7 @@
 
 #include "config.h"
 #include "tabbookmark.h"
+#include "topbar_autohide.h"
 #include "uia.h"
 #include "utils.h"
 
@@ -217,6 +218,7 @@ HRESULT WINAPI MyDoDragDrop(LPDATAOBJECT pDataObj,
   }
 
   if (auto content = ExtractDragContent(pDataObj)) {
+    NotifyTopBarPageExpand(start_root);
     // For dragged links in background mode, middle-clicking the original link
     // coordinates opens the link in a background tab next to the current tab
     // with zero omnibox or page flicker.

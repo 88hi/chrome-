@@ -1655,6 +1655,125 @@ std::optional<std::wstring> GetOmniboxText(HWND hwnd) {
   return std::wstring(val.Get(), val.Length());
 }
 
+bool ContainsAsciiCaseInsensitive(std::wstring_view haystack,
+                                  std::wstring_view needle) {
+  if (needle.empty() || haystack.size() < needle.size()) {
+    return false;
+  }
+  const auto to_lower = [](wchar_t ch) -> wchar_t {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + (L'a' - L'A'))
+                                      : ch;
+  };
+  for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    bool match = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      if (to_lower(haystack[i + j]) != to_lower(needle[j])) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool MatchesAnyMediaClassToken(std::wstring_view text) {
+  if (text.empty()) {
+    return false;
+  }
+  static constexpr std::wstring_view kTokens[] = {
+      L"video",          L"player",         L"xgplayer",
+      L"bpx-player",     L"dplayer",        L"artplayer",
+      L"plyr",           L"jwplayer",       L"video-js",
+      L"vjs-",           L"ckplayer",       L"txp_",
+      L"danmaku",        L"lightbox",       L"fancybox",
+      L"photoswipe",     L"pswp",           L"image-viewer",
+      L"img-viewer",     L"photo-viewer",   L"media-viewer",
+      L"image-preview",  L"img-preview",    L"viewer-container",
+      L"viewer-canvas",  L"lg-outer",       L"carousel",
+      L"swiper",         L"image-container", L"img-container",
+      L"video-container", L"media-container", L"zoom-container",
+  };
+  for (const auto token : kTokens) {
+    if (ContainsAsciiCaseInsensitive(text, token)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsLargeElement(const ComPtr<IUIAutomationElement>& element,
+                    double min_extent_px) {
+  if (!element) {
+    return false;
+  }
+  RECT rc{};
+  if (FAILED(element->get_CurrentBoundingRectangle(&rc))) {
+    return false;
+  }
+  const double w = static_cast<double>(rc.right - rc.left);
+  const double h = static_cast<double>(rc.bottom - rc.top);
+  return w >= min_extent_px || h >= min_extent_px;
+}
+
+bool IsVideoOrImageContainerElement(const ComPtr<IUIAutomationElement>& element,
+                                    CONTROLTYPEID ctype) {
+  if (!element) {
+    return false;
+  }
+
+  // Large images / canvases / graphics inside content (avoid blocking tiny UI
+  // icons/avatars while catching photo viewers, comic readers, and posters).
+  if (ctype == UIA_ImageControlTypeId && IsLargeElement(element, 160.0)) {
+    return true;
+  }
+
+  if (const auto class_name =
+          GetStringProperty(element, UIA_ClassNamePropertyId)) {
+    if (MatchesAnyMediaClassToken(*class_name)) {
+      return true;
+    }
+  }
+
+  if (const auto auto_id =
+          GetStringProperty(element, UIA_AutomationIdPropertyId)) {
+    if (MatchesAnyMediaClassToken(*auto_id)) {
+      return true;
+    }
+  }
+
+  if (const auto aria_role =
+          GetStringProperty(element, UIA_AriaRolePropertyId)) {
+    if (ContainsAsciiCaseInsensitive(*aria_role, L"application") ||
+        ContainsAsciiCaseInsensitive(*aria_role, L"video") ||
+        ContainsAsciiCaseInsensitive(*aria_role, L"slider") ||
+        (ContainsAsciiCaseInsensitive(*aria_role, L"img") &&
+         IsLargeElement(element, 160.0))) {
+      return true;
+    }
+  }
+
+  if (const auto localized_type =
+          GetStringProperty(element, UIA_LocalizedControlTypePropertyId)) {
+    if (ContainsAsciiCaseInsensitive(*localized_type, L"video") ||
+        localized_type->contains(L"\u89c6\u9891") ||
+        localized_type->contains(L"\u64ad\u653e\u5668")) {
+      return true;
+    }
+    if ((ContainsAsciiCaseInsensitive(*localized_type, L"image") ||
+         ContainsAsciiCaseInsensitive(*localized_type, L"graphic") ||
+         localized_type->contains(L"\u56fe\u50cf") ||
+         localized_type->contains(L"\u56fe\u7247")) &&
+        IsLargeElement(element, 160.0)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 std::optional<bool> IsWebPageAtScrollTop(HWND hwnd, POINT screen_pt) {
   if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) {
     return std::nullopt;
@@ -1685,6 +1804,9 @@ std::optional<bool> IsWebPageAtScrollTop(HWND hwnd, POINT screen_pt) {
     if (SUCCEEDED(cur->get_CurrentControlType(&ctype)) &&
         ctype == UIA_DocumentControlTypeId) {
       saw_document = true;
+    } else if (!saw_document &&
+               IsVideoOrImageContainerElement(cur, ctype)) {
+      return false;
     }
 
     ComPtr<IUnknown> pat;

@@ -44,6 +44,9 @@ constexpr ULONGLONG kToastFadeMs = 280;
 constexpr UINT kMsgRefresh = WM_APP + 0x51;
 constexpr UINT kMsgMousePing = WM_APP + 0x52;
 constexpr UINT kMsgWheelUpCheck = WM_APP + 0x53;
+constexpr UINT kMsgPageExpand = WM_APP + 0x54;
+constexpr UINT kMsgLinkClickStart = WM_APP + 0x55;
+constexpr UINT kMsgSuppressPageExpand = WM_APP + 0x56;
 constexpr UINT_PTR kSubclassId = 0x54425343;  // 'TBSC'
 constexpr UINT kDefaultDpi = 96;
 constexpr ULONGLONG kMetricsRefreshMs = 600;
@@ -165,6 +168,13 @@ struct WindowState {
   int at_top_wheel_streak = 0;
   bool has_initial_title = false;
   std::wstring last_title;
+  bool has_initial_page_url = false;
+  std::wstring last_page_url;
+  int last_tab_count = 0;
+  ULONGLONG suppress_page_expand_until = 0;
+  ULONGLONG link_check_until = 0;
+  ULONGLONG next_link_check_tick = 0;
+  int link_check_base_tabs = 0;
   bool dragging_in_topbar = false;
 };
 
@@ -534,18 +544,23 @@ LRESULT CALLBACK TopBarSubclassProc(HWND hwnd,
                  cmd == SC_CLOSE)) {
         RestoreWindowImmediate(st);
       } else if (st && mgr.runtime_enabled) {
+        const ULONGLONG now = ::GetTickCount64();
         const bool is_tab_cmd =
             (raw_id == IDC_NEW_TAB || raw_id == IDC_CLOSE_TAB ||
              raw_id == IDC_SELECT_NEXT_TAB ||
              raw_id == IDC_SELECT_PREVIOUS_TAB);
-        const bool is_nav_cmd =
-            (raw_id == IDC_HOME || raw_id == kCmdBack ||
-             raw_id == kCmdForward || raw_id == kCmdReload);
+        const bool is_back_fwd_reload_cmd =
+            (raw_id == kCmdBack || raw_id == kCmdForward ||
+             raw_id == kCmdReload);
         const bool is_shortcut_cmd = (raw_id == IDC_FOCUS_LOCATION);
+        if (is_back_fwd_reload_cmd ||
+            (is_tab_cmd && !config.IsTopBarExpandOnTabSwitch())) {
+          st->suppress_page_expand_until =
+              std::max(st->suppress_page_expand_until, now + 2500);
+          st->link_check_until = 0;
+        }
         if ((is_tab_cmd && config.IsTopBarExpandOnTabSwitch()) ||
-            (is_nav_cmd && config.IsTopBarExpandOnPageChange()) ||
             (is_shortcut_cmd && config.IsTopBarExpandOnShortcut())) {
-          const ULONGLONG now = ::GetTickCount64();
           st->last_user_input_tick = now;
           const ULONGLONG hold_ms =
               static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
@@ -1123,6 +1138,82 @@ void RestoreAllWindows() {
   UpdateTimerInterval(kIdleIntervalMs);
 }
 
+std::optional<std::wstring> NormalizePageUrl(std::optional<std::wstring> raw) {
+  if (!raw.has_value()) {
+    return std::nullopt;
+  }
+  std::wstring s = std::move(*raw);
+  const auto is_space = [](wchar_t ch) {
+    return ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n';
+  };
+  while (!s.empty() && is_space(s.front())) {
+    s.erase(s.begin());
+  }
+  while (!s.empty() && is_space(s.back())) {
+    s.pop_back();
+  }
+  if (const size_t hash_pos = s.find(L'#'); hash_pos != std::wstring::npos) {
+    s.resize(hash_pos);
+  }
+  const auto ascii_tolower = [](wchar_t ch) -> wchar_t {
+    return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch + (L'a' - L'A'))
+                                      : ch;
+  };
+  auto starts_with_ci = [&](std::wstring_view prefix) {
+    if (s.size() < prefix.size()) {
+      return false;
+    }
+    for (size_t i = 0; i < prefix.size(); ++i) {
+      if (ascii_tolower(s[i]) != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (starts_with_ci(L"https://")) {
+    s.erase(0, 8);
+  } else if (starts_with_ci(L"http://")) {
+    s.erase(0, 7);
+  }
+  for (size_t i = 0; i < s.size() && s[i] != L'/' && s[i] != L'?'; ++i) {
+    s[i] = ascii_tolower(s[i]);
+  }
+  if (s.size() > 1 && s.back() == L'/') {
+    s.pop_back();
+  }
+  return s;
+}
+
+void SyncPageBaseline(WindowState* st) {
+  if (!st || !st->hwnd) {
+    return;
+  }
+  if (const auto tabs = FindTabCount(st->hwnd); tabs.has_value() && *tabs > 0) {
+    st->last_tab_count = *tabs;
+  }
+  if (auto url = NormalizePageUrl(GetOmniboxText(st->hwnd))) {
+    st->last_page_url = std::move(*url);
+    st->has_initial_page_url = true;
+  }
+}
+
+void TriggerActionExpand(WindowState* st, ULONGLONG now) {
+  if (!st) {
+    return;
+  }
+  const ULONGLONG hold_ms =
+      static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
+  if (hold_ms == 0) {
+    return;
+  }
+  st->force_expand_until = std::max(st->force_expand_until, now + hold_ms);
+  st->action_expand_active = true;
+  st->hover_enter_tick = 0;
+  st->leave_tick = 0;
+  StartAnimation(st, true, now);
+  UpdateTimerInterval(kFastIntervalMs);
+}
+
 void TickTopBarAutoHide() {
   auto& mgr = GetMgr();
   if (!mgr.runtime_enabled) {
@@ -1184,6 +1275,30 @@ void TickTopBarAutoHide() {
     if (!RefreshWindowMetrics(st.get(), now)) {
       continue;
     }
+    if (config.IsTopBarExpandOnPageChange()) {
+      if (!st->has_initial_page_url && ::GetForegroundWindow() == hwnd) {
+        SyncPageBaseline(st.get());
+      }
+      if (st->link_check_until > 0) {
+        if (now > st->link_check_until) {
+          st->link_check_until = 0;
+        } else if (now >= st->next_link_check_tick) {
+          st->next_link_check_tick = now + 150;
+          if (const auto tabs = FindTabCount(hwnd);
+              tabs.has_value() && *tabs > 0) {
+            if (st->link_check_base_tabs > 0 &&
+                *tabs > st->link_check_base_tabs &&
+                now >= st->suppress_page_expand_until) {
+              st->last_tab_count = *tabs;
+              st->link_check_until = 0;
+              TriggerActionExpand(st.get(), now);
+            } else {
+              st->last_tab_count = *tabs;
+            }
+          }
+        }
+      }
+    }
     EvaluateWindowHover(st.get(), pt, now);
     StepAnimation(st.get(), now);
 
@@ -1198,23 +1313,6 @@ void TickTopBarAutoHide() {
   }
 
   UpdateTimerInterval(need_fast_timer ? kFastIntervalMs : kIdleIntervalMs);
-}
-
-void TriggerActionExpand(WindowState* st, ULONGLONG now) {
-  if (!st) {
-    return;
-  }
-  const ULONGLONG hold_ms =
-      static_cast<ULONGLONG>(config.GetTopBarActionExpandMs());
-  if (hold_ms == 0) {
-    return;
-  }
-  st->force_expand_until = std::max(st->force_expand_until, now + hold_ms);
-  st->action_expand_active = true;
-  st->hover_enter_tick = 0;
-  st->leave_tick = 0;
-  StartAnimation(st, true, now);
-  UpdateTimerInterval(kFastIntervalMs);
 }
 
 void CALLBACK WinEventProc(HWINEVENTHOOK,
@@ -1253,15 +1351,36 @@ void CALLBACK WinEventProc(HWINEVENTHOOK,
     if (!st->has_initial_title) {
       st->last_title = cur_title;
       st->has_initial_title = true;
+      SyncPageBaseline(st);
       return;
     }
     if (cur_title != st->last_title) {
       st->last_title = cur_title;
       const ULONGLONG now = ::GetTickCount64();
-      if (config.IsTopBarExpandOnPageChange() &&
-          now - st->created_tick >= kWindowWarmupMs &&
-          ::GetForegroundWindow() == hwnd &&
-          now - st->last_user_input_tick <= kTitleInputWindowMs) {
+      if (!config.IsTopBarExpandOnPageChange() ||
+          now - st->created_tick < kWindowWarmupMs ||
+          ::GetForegroundWindow() != hwnd ||
+          now - st->last_user_input_tick > kTitleInputWindowMs) {
+        return;
+      }
+      const auto cur_tabs = FindTabCount(hwnd);
+      const auto cur_url = NormalizePageUrl(GetOmniboxText(hwnd));
+      const bool suppressed = (now < st->suppress_page_expand_until);
+      const bool new_tab_opened =
+          (st->last_tab_count > 0 && cur_tabs.has_value() &&
+           *cur_tabs > st->last_tab_count);
+      const bool page_url_changed =
+          (st->has_initial_page_url && cur_url.has_value() &&
+           *cur_url != st->last_page_url);
+      if (cur_tabs.has_value() && *cur_tabs > 0) {
+        st->last_tab_count = *cur_tabs;
+      }
+      if (cur_url.has_value()) {
+        st->last_page_url = *cur_url;
+        st->has_initial_page_url = true;
+      }
+      if (!suppressed && (new_tab_opened || page_url_changed)) {
+        st->link_check_until = 0;
         TriggerActionExpand(st, now);
       }
     }
@@ -1344,6 +1463,67 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       }
       return 0;
     }
+    case kMsgPageExpand: {
+      auto& mgr = GetMgr();
+      if (!mgr.runtime_enabled || !config.IsTopBarExpandOnPageChange()) {
+        return 0;
+      }
+      HWND target_hwnd = reinterpret_cast<HWND>(wParam);
+      auto it = mgr.states.find(target_hwnd);
+      if (it == mgr.states.end() || !it->second) {
+        return 0;
+      }
+      WindowState* st = it->second.get();
+      const ULONGLONG now = ::GetTickCount64();
+      st->last_user_input_tick = now;
+      st->link_check_until = 0;
+      TriggerActionExpand(st, now);
+      return 0;
+    }
+    case kMsgLinkClickStart: {
+      auto& mgr = GetMgr();
+      if (!mgr.runtime_enabled || !config.IsTopBarExpandOnPageChange()) {
+        return 0;
+      }
+      HWND target_hwnd = reinterpret_cast<HWND>(wParam);
+      auto it = mgr.states.find(target_hwnd);
+      if (it == mgr.states.end() || !it->second) {
+        return 0;
+      }
+      WindowState* st = it->second.get();
+      const ULONGLONG now = ::GetTickCount64();
+      if (lParam == 0) {
+        // Pre-click (mousedown): capture baseline before click executes.
+        SyncPageBaseline(st);
+        st->link_check_base_tabs = st->last_tab_count;
+      } else {
+        // Post-click (mouseup): arm short tab-count watcher for target=_blank
+        // or middle-clicked background tabs.
+        if (st->link_check_base_tabs <= 0) {
+          SyncPageBaseline(st);
+          st->link_check_base_tabs = st->last_tab_count;
+        }
+        st->link_check_until = now + 900;
+        st->next_link_check_tick = now + 120;
+      }
+      return 0;
+    }
+    case kMsgSuppressPageExpand: {
+      auto& mgr = GetMgr();
+      HWND target_hwnd = reinterpret_cast<HWND>(wParam);
+      auto it = mgr.states.find(target_hwnd);
+      if (it == mgr.states.end() || !it->second) {
+        return 0;
+      }
+      WindowState* st = it->second.get();
+      const ULONGLONG now = ::GetTickCount64();
+      const ULONGLONG duration_ms =
+          lParam > 0 ? static_cast<ULONGLONG>(lParam) : 2500ULL;
+      st->suppress_page_expand_until =
+          std::max(st->suppress_page_expand_until, now + duration_ms);
+      st->link_check_until = 0;
+      return 0;
+    }
     case kMsgRefresh: {
       auto& mgr = GetMgr();
       const std::wstring hk = config.GetTopBarToggleHotkey();
@@ -1413,11 +1593,48 @@ bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
   const ULONGLONG now = ::GetTickCount64();
   const auto* pmouse = reinterpret_cast<const MOUSEHOOKSTRUCT*>(lParam);
 
-  if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN ||
-      wParam == WM_MBUTTONDOWN) {
+  if (wParam == WM_XBUTTONDOWN || wParam == WM_XBUTTONUP) {
     if (pmouse) {
       if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
         st->last_user_input_tick = now;
+        st->suppress_page_expand_until =
+            std::max(st->suppress_page_expand_until, now + 2500);
+        st->link_check_until = 0;
+        if (mgr.coordinator_hwnd) {
+          ::PostMessageW(mgr.coordinator_hwnd, kMsgSuppressPageExpand,
+                         reinterpret_cast<WPARAM>(st->hwnd), 2500);
+        }
+      }
+    }
+    return false;
+  }
+
+  if (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN ||
+      wParam == WM_MBUTTONDOWN || wParam == WM_LBUTTONUP ||
+      wParam == WM_MBUTTONUP) {
+    if (pmouse) {
+      if (WindowState* st = FindStateFromPointOrForeground(pmouse->pt)) {
+        st->last_user_input_tick = now;
+        const int topbar_bottom =
+            st->base_frame_rc.top +
+            (st->is_shift_mode ? (st->visible_top_h - st->current_hide_px)
+                               : st->visible_top_h);
+        if (pmouse->pt.y < topbar_bottom) {
+          if ((wParam == WM_LBUTTONDOWN || wParam == WM_MBUTTONDOWN ||
+               wParam == WM_LBUTTONUP) &&
+              !config.IsTopBarExpandOnTabSwitch() &&
+              pmouse->pt.y < st->base_frame_rc.top + ScalePx(48, st->dpi) &&
+              mgr.coordinator_hwnd) {
+            ::PostMessageW(mgr.coordinator_hwnd, kMsgSuppressPageExpand,
+                           reinterpret_cast<WPARAM>(st->hwnd), 1500);
+          }
+        } else if (config.IsTopBarExpandOnPageChange() &&
+                   mgr.coordinator_hwnd && wParam != WM_RBUTTONDOWN) {
+          const LPARAM phase =
+              (wParam == WM_LBUTTONUP || wParam == WM_MBUTTONUP) ? 1 : 0;
+          ::PostMessageW(mgr.coordinator_hwnd, kMsgLinkClickStart,
+                         reinterpret_cast<WPARAM>(st->hwnd), phase);
+        }
       }
     }
     return false;
@@ -1525,23 +1742,32 @@ bool TopBarKeyboardHandler(WPARAM wParam, LPARAM lParam) {
        (ctrl && shift && !alt && (wParam == 'B' || wParam == 'O')) ||
        (!ctrl && !alt && !shift && wParam == VK_F6));
 
+  const bool is_tab_switch_key_raw =
+      (ctrl && !alt &&
+       (wParam == VK_TAB || wParam == VK_PRIOR || wParam == VK_NEXT)) ||
+      (ctrl && !alt && !shift &&
+       ((wParam >= '1' && wParam <= '9') || wParam == 'W')) ||
+      (ctrl && !alt && shift && wParam == 'T') ||
+      (ctrl && !alt && !shift && wParam == VK_F4);
+
   const bool is_tab_switch_key =
-      config.IsTopBarExpandOnTabSwitch() &&
-      ((ctrl && !alt &&
-        (wParam == VK_TAB || wParam == VK_PRIOR || wParam == VK_NEXT)) ||
-       (ctrl && !alt && !shift &&
-        ((wParam >= '1' && wParam <= '9') || wParam == 'W')) ||
-       (ctrl && !alt && shift && wParam == 'T') ||
-       (ctrl && !alt && !shift && wParam == VK_F4));
+      config.IsTopBarExpandOnTabSwitch() && is_tab_switch_key_raw;
 
-  const bool is_page_nav_key =
-      config.IsTopBarExpandOnPageChange() &&
-      ((alt && !ctrl && !shift &&
-        (wParam == VK_LEFT || wParam == VK_RIGHT)) ||
-       (!ctrl && !alt && !shift && wParam == VK_F5) ||
-       (ctrl && !alt && !shift && wParam == 'R'));
+  const bool is_back_fwd_reload_key =
+      (alt && !ctrl && !shift && (wParam == VK_LEFT || wParam == VK_RIGHT)) ||
+      (!alt && wParam == VK_F5) || (ctrl && !alt && wParam == 'R') ||
+      wParam == VK_BROWSER_BACK || wParam == VK_BROWSER_FORWARD ||
+      wParam == VK_BROWSER_REFRESH;
 
-  if (is_topbar_shortcut || is_tab_switch_key || is_page_nav_key) {
+  if (is_back_fwd_reload_key ||
+      (is_tab_switch_key_raw && !config.IsTopBarExpandOnTabSwitch())) {
+    const ULONGLONG hold_suppress = is_back_fwd_reload_key ? 2500ULL : 1500ULL;
+    st->suppress_page_expand_until =
+        std::max(st->suppress_page_expand_until, now + hold_suppress);
+    st->link_check_until = 0;
+  }
+
+  if (is_topbar_shortcut || is_tab_switch_key) {
     TriggerActionExpand(st, now);
   }
   return false;
@@ -1632,4 +1858,15 @@ bool GetTopBarBaseFrameRect(HWND chrome_root, RECT* out_rect) {
   }
   *out_rect = base_rc;
   return true;
+}
+
+void NotifyTopBarPageExpand(HWND chrome_root) {
+  if (!chrome_root) {
+    return;
+  }
+  HWND coord = GetMgr().coordinator_hwnd;
+  if (coord && ::IsWindow(coord)) {
+    ::PostMessageW(coord, kMsgPageExpand, reinterpret_cast<WPARAM>(chrome_root),
+                   0);
+  }
 }
