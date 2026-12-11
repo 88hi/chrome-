@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cstdlib>
 #include <initializer_list>
 #include <optional>
 #include <string_view>
@@ -1655,6 +1657,8 @@ std::optional<std::wstring> GetOmniboxText(HWND hwnd) {
   return std::wstring(val.Get(), val.Length());
 }
 
+namespace {
+
 bool ContainsAsciiCaseInsensitive(std::wstring_view haystack,
                                   std::wstring_view needle) {
   if (needle.empty() || haystack.size() < needle.size()) {
@@ -1684,17 +1688,19 @@ bool MatchesAnyMediaClassToken(std::wstring_view text) {
     return false;
   }
   static constexpr std::wstring_view kTokens[] = {
-      L"video",          L"player",         L"xgplayer",
-      L"bpx-player",     L"dplayer",        L"artplayer",
-      L"plyr",           L"jwplayer",       L"video-js",
-      L"vjs-",           L"ckplayer",       L"txp_",
-      L"danmaku",        L"lightbox",       L"fancybox",
-      L"photoswipe",     L"pswp",           L"image-viewer",
-      L"img-viewer",     L"photo-viewer",   L"media-viewer",
-      L"image-preview",  L"img-preview",    L"viewer-container",
-      L"viewer-canvas",  L"lg-outer",       L"carousel",
-      L"swiper",         L"image-container", L"img-container",
-      L"video-container", L"media-container", L"zoom-container",
+      L"video",           L"player",          L"xgplayer",
+      L"bpx-player",      L"bilibili-player", L"movie_player",
+      L"dplayer",         L"artplayer",       L"plyr",
+      L"jwplayer",        L"video-js",        L"vjs-",
+      L"ckplayer",        L"txp_",            L"danmaku",
+      L"html5-video",     L"live-player",     L"vod-player",
+      L"lightbox",        L"fancybox",        L"photoswipe",
+      L"pswp",            L"image-viewer",    L"img-viewer",
+      L"photo-viewer",    L"media-viewer",    L"image-preview",
+      L"img-preview",     L"viewer-container", L"viewer-canvas",
+      L"lg-outer",        L"carousel",        L"swiper",
+      L"image-container", L"img-container",   L"video-container",
+      L"media-container", L"zoom-container",
   };
   for (const auto token : kTokens) {
     if (ContainsAsciiCaseInsensitive(text, token)) {
@@ -1704,29 +1710,77 @@ bool MatchesAnyMediaClassToken(std::wstring_view text) {
   return false;
 }
 
-bool IsLargeElement(const ComPtr<IUIAutomationElement>& element,
-                    double min_extent_px) {
-  if (!element) {
+bool RectContainsPointWithMargin(const RECT& rc, POINT pt, int margin) {
+  return rc.right > rc.left && rc.bottom > rc.top &&
+         pt.x >= rc.left - margin && pt.x <= rc.right + margin &&
+         pt.y >= rc.top - margin && pt.y <= rc.bottom + margin;
+}
+
+bool IsLargeMediaRect(const RECT& rc) {
+  const long long w = static_cast<long long>(rc.right) - rc.left;
+  const long long h = static_cast<long long>(rc.bottom) - rc.top;
+  if (w <= 0 || h <= 0) {
+    return false;
+  }
+  return (w >= 200 && h >= 140) || (w >= 320 && h >= 100) ||
+         (h >= 320 && w >= 100);
+}
+
+bool GetElementRect(const ComPtr<IUIAutomationElement>& element,
+                    RECT* out_rc) {
+  if (!element || !out_rc) {
     return false;
   }
   RECT rc{};
-  if (FAILED(element->get_CurrentBoundingRectangle(&rc))) {
+  if (FAILED(element->get_CurrentBoundingRectangle(&rc)) ||
+      rc.right <= rc.left || rc.bottom <= rc.top) {
     return false;
   }
-  const double w = static_cast<double>(rc.right - rc.left);
-  const double h = static_cast<double>(rc.bottom - rc.top);
-  return w >= min_extent_px || h >= min_extent_px;
+  *out_rc = rc;
+  return true;
 }
 
-bool IsVideoOrImageContainerElement(const ComPtr<IUIAutomationElement>& element,
-                                    CONTROLTYPEID ctype) {
+bool MatchesStrongMediaName(std::wstring_view text) {
+  if (text.empty()) {
+    return false;
+  }
+  static constexpr std::wstring_view kStrongPhrases[] = {
+      L"video player",
+      L"html5 video",
+      L"picture-in-picture",
+      L"youtube video",
+      L"bilibili-player",
+      L"movie_player",
+      L"\u89c6\u9891\u64ad\u653e\u5668",  // 视频播放器
+      L"\u56fe\u7247\u67e5\u770b\u5668",  // 图片查看器
+      L"\u56fe\u7247\u9884\u89c8",        // 图片预览
+      L"\u7f51\u9875\u5168\u5c4f",        // 网页全屏
+      L"\u753b\u4e2d\u753b",              // 画中画
+      L"\u5bbd\u5c4f\u6a21\u5f0f",        // 宽屏模式
+      L"\u5267\u573a\u6a21\u5f0f",        // 剧场模式
+      L"\u5f39\u5e55",                    // 弹幕
+  };
+  for (const auto phrase : kStrongPhrases) {
+    if (ContainsAsciiCaseInsensitive(text, phrase)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsDirectMediaElement(const ComPtr<IUIAutomationElement>& element,
+                          CONTROLTYPEID ctype,
+                          const RECT& rc,
+                          bool check_name) {
   if (!element) {
     return false;
   }
 
-  // Large images / canvases / graphics inside content (avoid blocking tiny UI
-  // icons/avatars while catching photo viewers, comic readers, and posters).
-  if (ctype == UIA_ImageControlTypeId && IsLargeElement(element, 160.0)) {
+  if (ctype == UIA_SliderControlTypeId) {
+    return true;
+  }
+
+  if (ctype == UIA_ImageControlTypeId && IsLargeMediaRect(rc)) {
     return true;
   }
 
@@ -1750,7 +1804,17 @@ bool IsVideoOrImageContainerElement(const ComPtr<IUIAutomationElement>& element,
         ContainsAsciiCaseInsensitive(*aria_role, L"video") ||
         ContainsAsciiCaseInsensitive(*aria_role, L"slider") ||
         (ContainsAsciiCaseInsensitive(*aria_role, L"img") &&
-         IsLargeElement(element, 160.0))) {
+         IsLargeMediaRect(rc))) {
+      return true;
+    }
+  }
+
+  if (const auto aria_props =
+          GetStringProperty(element, UIA_AriaPropertiesPropertyId)) {
+    if (ContainsAsciiCaseInsensitive(*aria_props, L"video") ||
+        ContainsAsciiCaseInsensitive(*aria_props, L"player") ||
+        aria_props->contains(L"\u89c6\u9891") ||
+        aria_props->contains(L"\u64ad\u653e\u5668")) {
       return true;
     }
   }
@@ -1758,89 +1822,416 @@ bool IsVideoOrImageContainerElement(const ComPtr<IUIAutomationElement>& element,
   if (const auto localized_type =
           GetStringProperty(element, UIA_LocalizedControlTypePropertyId)) {
     if (ContainsAsciiCaseInsensitive(*localized_type, L"video") ||
+        ContainsAsciiCaseInsensitive(*localized_type, L"audio") ||
         localized_type->contains(L"\u89c6\u9891") ||
-        localized_type->contains(L"\u64ad\u653e\u5668")) {
+        localized_type->contains(L"\u64ad\u653e\u5668") ||
+        localized_type->contains(L"\u5a92\u4f53")) {
       return true;
     }
     if ((ContainsAsciiCaseInsensitive(*localized_type, L"image") ||
          ContainsAsciiCaseInsensitive(*localized_type, L"graphic") ||
          localized_type->contains(L"\u56fe\u50cf") ||
          localized_type->contains(L"\u56fe\u7247")) &&
-        IsLargeElement(element, 160.0)) {
+        IsLargeMediaRect(rc)) {
       return true;
+    }
+  }
+
+  if (check_name) {
+    for (const PROPERTYID prop :
+         {UIA_NamePropertyId, UIA_HelpTextPropertyId,
+          UIA_FullDescriptionPropertyId}) {
+      if (const auto text = GetStringProperty(element, prop)) {
+        if (MatchesStrongMediaName(*text)) {
+          return true;
+        }
+      }
     }
   }
 
   return false;
 }
 
-std::optional<bool> IsWebPageAtScrollTop(HWND hwnd, POINT screen_pt) {
-  if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) {
+void AccumulateControlSignals(std::wstring_view text,
+                              unsigned int* video_signals,
+                              unsigned int* image_signals) {
+  if (text.empty() || text.size() > 28) {
+    return;
+  }
+
+  // Bit 0: Play / Pause / Replay controls.
+  if (ContainsAsciiCaseInsensitive(text, L"play") ||
+      ContainsAsciiCaseInsensitive(text, L"pause") ||
+      ContainsAsciiCaseInsensitive(text, L"replay") ||
+      text.contains(L"\u64ad\u653e") ||  // 播放
+      text.contains(L"\u6682\u505c") ||  // 暂停
+      text.contains(L"\u91cd\u64ad")) {  // 重播
+    *video_signals |= (1u << 0);
+  }
+
+  // Bit 1: Mute / Volume controls.
+  if (ContainsAsciiCaseInsensitive(text, L"mute") ||
+      ContainsAsciiCaseInsensitive(text, L"volume") ||
+      text.contains(L"\u9759\u97f3") ||  // 静音
+      text.contains(L"\u97f3\u91cf")) {  // 音量
+    *video_signals |= (1u << 1);
+  }
+
+  // Bit 2: Fullscreen / Picture-in-Picture / Theater / Clear-screen controls.
+  if (ContainsAsciiCaseInsensitive(text, L"fullscreen") ||
+      ContainsAsciiCaseInsensitive(text, L"full screen") ||
+      ContainsAsciiCaseInsensitive(text, L"picture-in-picture") ||
+      ContainsAsciiCaseInsensitive(text, L"theater") ||
+      ContainsAsciiCaseInsensitive(text, L"miniplayer") ||
+      text.contains(L"\u5168\u5c4f") ||        // 全屏
+      text.contains(L"\u753b\u4e2d\u753b") ||  // 画中画
+      text.contains(L"\u5bbd\u5c4f") ||        // 宽屏
+      text.contains(L"\u5267\u573a") ||        // 剧场
+      text.contains(L"\u6e05\u5c4f") ||        // 清屏
+      text.contains(L"\u5c0f\u7a97")) {        // 小窗
+    *video_signals |= (1u << 2);
+  }
+
+  // Bit 3: Playback speed / Quality / Danmaku / Subtitles / Autoplay.
+  if (ContainsAsciiCaseInsensitive(text, L"subtitles") ||
+      ContainsAsciiCaseInsensitive(text, L"captions") ||
+      ContainsAsciiCaseInsensitive(text, L"playback speed") ||
+      ContainsAsciiCaseInsensitive(text, L"quality") ||
+      text.contains(L"\u500d\u901f") ||        // 倍速
+      text.contains(L"\u6e05\u6670\u5ea6") ||  // 清晰度
+      text.contains(L"\u753b\u8d28") ||        // 画质
+      text.contains(L"\u5f39\u5e55") ||        // 弹幕
+      text.contains(L"\u539f\u753b") ||        // 原画
+      text.contains(L"\u8d85\u6e05") ||        // 超清
+      text.contains(L"\u84dd\u5149") ||        // 蓝光
+      text.contains(L"\u5b57\u5e55") ||        // 字幕
+      text.contains(L"\u8fde\u64ad")) {        // 连播
+    *video_signals |= (1u << 3);
+  }
+
+  // Image viewer toolbar signals.
+  if (ContainsAsciiCaseInsensitive(text, L"zoom in") ||
+      text.contains(L"\u653e\u5927")) {  // 放大
+    *image_signals |= (1u << 0);
+  }
+  if (ContainsAsciiCaseInsensitive(text, L"zoom out") ||
+      text.contains(L"\u7f29\u5c0f")) {  // 缩小
+    *image_signals |= (1u << 1);
+  }
+  if (ContainsAsciiCaseInsensitive(text, L"rotate") ||
+      text.contains(L"\u65cb\u8f6c")) {  // 旋转
+    *image_signals |= (1u << 2);
+  }
+  if (ContainsAsciiCaseInsensitive(text, L"original size") ||
+      ContainsAsciiCaseInsensitive(text, L"1:1") ||
+      text.contains(L"\u539f\u56fe") ||            // 原图
+      text.contains(L"\u539f\u59cb\u5c3a\u5bf8")) {  // 原始尺寸
+    *image_signals |= (1u << 3);
+  }
+}
+
+bool SubtreeIndicatesMediaContainer(
+    const UiaSession& session,
+    const ComPtr<IUIAutomationElement>& root,
+    POINT screen_pt,
+    bool allow_control_fingerprint) {
+  if (!root || !session.raw_view_walker) {
+    return false;
+  }
+
+  struct QueueItem {
+    ComPtr<IUIAutomationElement> elem;
+    int depth;
+  };
+  std::vector<QueueItem> queue;
+  queue.reserve(96);
+  queue.push_back({root, 0});
+
+  unsigned int video_signals = 0;
+  unsigned int image_signals = 0;
+  int visited = 0;
+  constexpr int kMaxVisited = 220;
+  constexpr int kMaxDepth = 9;
+
+  for (size_t idx = 0; idx < queue.size() && visited < kMaxVisited; ++idx) {
+    const auto elem = queue[idx].elem;
+    const int depth = queue[idx].depth;
+
+    if (depth > 0) {
+      ++visited;
+      CONTROLTYPEID ctype = 0;
+      (void)elem->get_CurrentControlType(&ctype);
+      RECT rc{};
+      const bool has_rc = GetElementRect(elem, &rc);
+      const bool covers_pt =
+          has_rc && RectContainsPointWithMargin(rc, screen_pt, 4);
+
+      if (covers_pt && IsDirectMediaElement(elem, ctype, rc,
+                                            /*check_name=*/true)) {
+        return true;
+      }
+
+      if (allow_control_fingerprint) {
+        if (ctype == UIA_SliderControlTypeId) {
+          video_signals |= (1u << 4);
+        } else if (const auto aria_role =
+                       GetStringProperty(elem, UIA_AriaRolePropertyId);
+                   aria_role &&
+                   ContainsAsciiCaseInsensitive(*aria_role, L"slider")) {
+          video_signals |= (1u << 4);
+        }
+
+        // Ignore hyperlinks so article/recommendation titles don't trigger.
+        if (ctype != UIA_HyperlinkControlTypeId) {
+          for (const PROPERTYID prop :
+               {UIA_NamePropertyId, UIA_HelpTextPropertyId,
+                UIA_FullDescriptionPropertyId}) {
+            if (const auto text = GetStringProperty(elem, prop)) {
+              if (covers_pt && MatchesStrongMediaName(*text)) {
+                return true;
+              }
+              AccumulateControlSignals(*text, &video_signals, &image_signals);
+            }
+          }
+        }
+
+        if (std::popcount(video_signals) >= 2 ||
+            std::popcount(image_signals) >= 2) {
+          return true;
+        }
+      }
+    }
+
+    if (depth >= kMaxDepth) {
+      continue;
+    }
+
+    ComPtr<IUIAutomationElement> child;
+    if (FAILED(session.raw_view_walker->GetFirstChildElement(
+            elem.Get(), child.ReleaseAndGetAddressOf()))) {
+      continue;
+    }
+    int siblings = 0;
+    while (child && siblings < 48 &&
+           queue.size() < static_cast<size_t>(kMaxVisited * 2)) {
+      queue.push_back({child, depth + 1});
+      ComPtr<IUIAutomationElement> next;
+      if (FAILED(session.raw_view_walker->GetNextSiblingElement(
+              child.Get(), next.ReleaseAndGetAddressOf()))) {
+        break;
+      }
+      child = std::move(next);
+      ++siblings;
+    }
+  }
+
+  return false;
+}
+
+std::optional<bool> CheckVerticalScrollAtTop(
+    const ComPtr<IUIAutomationElement>& element) {
+  if (!element) {
     return std::nullopt;
+  }
+  ComPtr<IUnknown> pat;
+  if (FAILED(element->GetCurrentPattern(UIA_ScrollPatternId,
+                                        pat.ReleaseAndGetAddressOf())) ||
+      !pat) {
+    return std::nullopt;
+  }
+  ComPtr<IUIAutomationScrollPattern> scroll;
+  if (FAILED(pat->QueryInterface(
+          IID_PPV_ARGS(scroll.ReleaseAndGetAddressOf()))) ||
+      !scroll) {
+    return std::nullopt;
+  }
+  BOOL vert_scrollable = FALSE;
+  double vert_pct = -1.0;
+  if (SUCCEEDED(scroll->get_CurrentVerticallyScrollable(&vert_scrollable)) &&
+      vert_scrollable) {
+    if (SUCCEEDED(scroll->get_CurrentVerticalScrollPercent(&vert_pct))) {
+      return vert_pct >= 0.0 && vert_pct <= 0.5;
+    }
+  }
+  return std::nullopt;
+}
+
+}  // namespace
+
+WebPageWheelState CheckWebPageWheelState(HWND hwnd, POINT screen_pt) {
+  if (!hwnd || !IsWindow(hwnd) || IsIconic(hwnd)) {
+    return WebPageWheelState::kUnknown;
   }
 
   const UiaSession* session = GetUiaSession();
-  if (!session || !session->automation || !session->control_view_walker) {
-    return std::nullopt;
+  if (!session || !session->automation || !session->raw_view_walker) {
+    return WebPageWheelState::kUnknown;
   }
 
-  ComPtr<IUIAutomationElement> cur;
+  ComPtr<IUIAutomationElement> start;
   if (FAILED(session->automation->ElementFromPoint(
-          screen_pt, cur.ReleaseAndGetAddressOf())) ||
-      !cur) {
-    return std::nullopt;
+          screen_pt, start.ReleaseAndGetAddressOf())) ||
+      !start) {
+    return WebPageWheelState::kUnknown;
   }
 
   const DWORD target_pid = GetCurrentProcessId();
-  bool saw_document = false;
-  for (int depth = 0; depth < 18 && cur; ++depth) {
+  struct AncestorNode {
+    ComPtr<IUIAutomationElement> elem;
+    CONTROLTYPEID ctype = 0;
+    RECT rc{};
+    bool has_rc = false;
+  };
+  std::vector<AncestorNode> chain;
+  chain.reserve(32);
+
+  int main_doc_idx = -1;
+  ComPtr<IUIAutomationElement> cur = std::move(start);
+  for (int depth = 0; depth < 32 && cur; ++depth) {
     int pid = 0;
     if (SUCCEEDED(cur->get_CurrentProcessId(&pid)) &&
         static_cast<DWORD>(pid) != target_pid) {
       break;
     }
 
-    CONTROLTYPEID ctype = 0;
-    if (SUCCEEDED(cur->get_CurrentControlType(&ctype)) &&
-        ctype == UIA_DocumentControlTypeId) {
-      saw_document = true;
-    } else if (!saw_document &&
-               IsVideoOrImageContainerElement(cur, ctype)) {
-      return false;
+    if (HasClassName(cur, {L"BrowserView", L"RootView", L"Chrome_WidgetWin_1",
+                           L"Chrome_RenderWidgetHostHWND"})) {
+      break;
     }
 
-    ComPtr<IUnknown> pat;
-    if (SUCCEEDED(cur->GetCurrentPattern(UIA_ScrollPatternId,
-                                         pat.ReleaseAndGetAddressOf())) &&
-        pat) {
-      ComPtr<IUIAutomationScrollPattern> scroll;
-      if (SUCCEEDED(pat->QueryInterface(
-              IID_PPV_ARGS(scroll.ReleaseAndGetAddressOf()))) &&
-          scroll) {
-        BOOL vert_scrollable = FALSE;
-        double vert_pct = -1.0;
-        if (SUCCEEDED(scroll->get_CurrentVerticallyScrollable(
-                &vert_scrollable)) &&
-            vert_scrollable) {
-          if (SUCCEEDED(scroll->get_CurrentVerticalScrollPercent(&vert_pct))) {
-            return vert_pct >= 0.0 && vert_pct <= 0.5;
-          }
-        }
-      }
+    AncestorNode node;
+    node.elem = cur;
+    (void)cur->get_CurrentControlType(&node.ctype);
+    node.has_rc = GetElementRect(cur, &node.rc);
+    if (node.ctype == UIA_DocumentControlTypeId) {
+      main_doc_idx = static_cast<int>(chain.size());
     }
+    chain.push_back(std::move(node));
 
     ComPtr<IUIAutomationElement> parent;
-    if (FAILED(session->control_view_walker->GetParentElement(
+    if (FAILED(session->raw_view_walker->GetParentElement(
             cur.Get(), parent.ReleaseAndGetAddressOf()))) {
       break;
     }
     cur = std::move(parent);
   }
 
-  if (saw_document) {
-    // Document loaded in UIA without a scrollable vertical container -> page
-    // fits on screen and is already at the top.
-    return true;
+  if (main_doc_idx < 0) {
+    return WebPageWheelState::kUnknown;
   }
-  return std::nullopt;
+
+  // Layer 1: Direct inspection of every element below the main Document
+  // (including embedded iframe Documents). Never match Name on the outer
+  // main Document itself, since a video page's title would otherwise match
+  // even when scrolling in the comments section below the video.
+  for (int i = 0; i < main_doc_idx; ++i) {
+    if (IsDirectMediaElement(chain[i].elem, chain[i].ctype, chain[i].rc,
+                             /*check_name=*/true)) {
+      return WebPageWheelState::kInMediaContainer;
+    }
+  }
+
+  // Determine viewport height from the main Document (fallback to client rect).
+  long viewport_h = 0;
+  if (chain[main_doc_idx].has_rc) {
+    viewport_h = chain[main_doc_idx].rc.bottom - chain[main_doc_idx].rc.top;
+  }
+  if (viewport_h <= 0) {
+    RECT client_rc{};
+    if (GetClientRect(hwnd, &client_rc)) {
+      viewport_h = client_rc.bottom - client_rc.top;
+    }
+  }
+  const long max_container_h =
+      viewport_h > 0 ? std::max(viewport_h * 5 / 4, viewport_h + 160) : 1400;
+
+  // Check whether the main Document itself is vertically scrollable.
+  const auto doc_scroll_top =
+      CheckVerticalScrollAtTop(chain[main_doc_idx].elem);
+
+  // Layer 2: Candidate container subtree fingerprinting (catches transparent
+  // click/danmaku overlays, sibling <video>/<img> elements, and custom player
+  // control bars on Bilibili, Douyin, YouTube, etc.).
+  // Collect all viewport-bounded containers containing screen_pt, then probe
+  // the innermost, middle (if any), and outermost ones so we always reach the
+  // full player wrapper that encloses both <video> and its control bar.
+  std::vector<int> all_candidates;
+  all_candidates.reserve(8);
+  for (int i = 0; i < main_doc_idx; ++i) {
+    if (!chain[i].has_rc) {
+      continue;
+    }
+    const RECT& rc = chain[i].rc;
+    const long w = rc.right - rc.left;
+    const long h = rc.bottom - rc.top;
+    if (w < 200 || h < 120 || h > max_container_h ||
+        !RectContainsPointWithMargin(rc, screen_pt, 4)) {
+      continue;
+    }
+    if (!all_candidates.empty()) {
+      const RECT& prev = chain[all_candidates.back()].rc;
+      const long dw = std::abs((rc.right - rc.left) - (prev.right - prev.left));
+      const long dh = std::abs((rc.bottom - rc.top) - (prev.bottom - prev.top));
+      if (dw <= 12 && dh <= 12) {
+        all_candidates.back() = i;
+        continue;
+      }
+    }
+    all_candidates.push_back(i);
+  }
+
+  std::vector<int> candidates;
+  if (!all_candidates.empty()) {
+    candidates.push_back(all_candidates.front());
+    if (all_candidates.size() >= 3) {
+      candidates.push_back(all_candidates[all_candidates.size() / 2]);
+    }
+    if (all_candidates.size() >= 2) {
+      candidates.push_back(all_candidates.back());
+    }
+  }
+
+  for (const int idx : candidates) {
+    if (SubtreeIndicatesMediaContainer(*session, chain[idx].elem, screen_pt,
+                                       /*allow_control_fingerprint=*/true)) {
+      return WebPageWheelState::kInMediaContainer;
+    }
+  }
+
+  // If ElementFromPoint landed directly on the main Document, or the page is
+  // a non-scrollable full-viewport media page (e.g. Douyin / standalone
+  // video or image tab), scan the main Document subtree as well.
+  if (main_doc_idx == 0 || !doc_scroll_top.has_value()) {
+    const bool non_scrollable_page = !doc_scroll_top.has_value();
+    if (SubtreeIndicatesMediaContainer(
+            *session, chain[main_doc_idx].elem, screen_pt,
+            /*allow_control_fingerprint=*/non_scrollable_page)) {
+      return WebPageWheelState::kInMediaContainer;
+    }
+  }
+
+  // Layer 3: Determine scroll-top status only AFTER confirming the pointer is
+  // not inside a video/image container.
+  for (int i = 0; i < main_doc_idx; ++i) {
+    if (const auto at_top = CheckVerticalScrollAtTop(chain[i].elem);
+        at_top.has_value()) {
+      return *at_top ? WebPageWheelState::kAtTop : WebPageWheelState::kNotAtTop;
+    }
+  }
+  if (doc_scroll_top.has_value()) {
+    return *doc_scroll_top ? WebPageWheelState::kAtTop
+                           : WebPageWheelState::kNotAtTop;
+  }
+
+  // Non-scrollable document: only treat as "at top" if its UIA subtree has
+  // actually materialized (has at least one child); otherwise return kUnknown
+  // so a lazily-initializing accessibility tree never false-triggers.
+  ComPtr<IUIAutomationElement> first_child;
+  if (SUCCEEDED(session->raw_view_walker->GetFirstChildElement(
+          chain[main_doc_idx].elem.Get(),
+          first_child.ReleaseAndGetAddressOf())) &&
+      first_child) {
+    return WebPageWheelState::kAtTop;
+  }
+  return WebPageWheelState::kUnknown;
 }

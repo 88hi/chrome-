@@ -52,7 +52,14 @@ struct TopBarMetrics {
   int visible_top_height = 0;
 };
 [[nodiscard]] std::optional<TopBarMetrics> GetChromeTopBarMetrics(HWND hwnd);
-[[nodiscard]] std::optional<bool> IsWebPageAtScrollTop(HWND hwnd,
+
+enum class WebPageWheelState {
+  kUnknown,
+  kAtTop,
+  kNotAtTop,
+  kInMediaContainer,
+};
+[[nodiscard]] WebPageWheelState CheckWebPageWheelState(HWND hwnd,
                                                        POINT screen_pt);
 
 #endif  // CHROME_PLUS_SRC_UIA_H_

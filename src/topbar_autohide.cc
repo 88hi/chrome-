@@ -1423,7 +1423,8 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       return 0;
     case kMsgWheelUpCheck: {
       auto& mgr = GetMgr();
-      if (!mgr.runtime_enabled || config.GetTopBarExpandOnScrollUp() != 1) {
+      const int scroll_mode = config.GetTopBarExpandOnScrollUp();
+      if (!mgr.runtime_enabled || (scroll_mode != 1 && scroll_mode != 2)) {
         return 0;
       }
       HWND target_hwnd = reinterpret_cast<HWND>(wParam);
@@ -1433,22 +1434,23 @@ LRESULT CALLBACK CoordinatorWndProc(HWND hwnd,
       }
       WindowState* st = it->second.get();
       const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
-      const auto at_top = IsWebPageAtScrollTop(st->hwnd, pt);
-      bool is_at_top = false;
-      if (at_top.has_value()) {
-        is_at_top = *at_top;
-      } else {
-        const int visible_top =
-            st->base_frame_rc.top +
-            (st->is_shift_mode ? 0 : st->current_hide_px);
-        is_at_top = (pt.y <= visible_top + ScalePx(120, st->dpi));
-      }
-      if (!is_at_top) {
+      const WebPageWheelState wheel_state =
+          CheckWebPageWheelState(st->hwnd, pt);
+      if (wheel_state == WebPageWheelState::kInMediaContainer) {
         st->at_top_wheel_streak = 0;
         st->last_at_top_wheel_tick = 0;
         return 0;
       }
       const ULONGLONG now = ::GetTickCount64();
+      if (scroll_mode == 2) {
+        TriggerActionExpand(st, now);
+        return 0;
+      }
+      if (wheel_state != WebPageWheelState::kAtTop) {
+        st->at_top_wheel_streak = 0;
+        st->last_at_top_wheel_tick = 0;
+        return 0;
+      }
       if (st->last_at_top_wheel_tick > 0 &&
           now - st->last_at_top_wheel_tick <= 2000) {
         ++st->at_top_wheel_streak;
@@ -1651,9 +1653,7 @@ bool TopBarMouseHandler(WPARAM wParam, LPARAM lParam) {
 
     if (delta > 0 && !IsKeyPressed(VK_RBUTTON)) {
       const int scroll_mode = config.GetTopBarExpandOnScrollUp();
-      if (scroll_mode == 2) {
-        TriggerActionExpand(st, now);
-      } else if (scroll_mode == 1 && mgr.coordinator_hwnd) {
+      if ((scroll_mode == 1 || scroll_mode == 2) && mgr.coordinator_hwnd) {
         st->wheel_up_accum += delta;
         if (st->wheel_up_accum >= WHEEL_DELTA) {
           st->wheel_up_accum = 0;
